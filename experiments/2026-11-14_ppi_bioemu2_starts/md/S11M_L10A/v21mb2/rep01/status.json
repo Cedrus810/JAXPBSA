@@ -1,0 +1,89 @@
+{
+  "run_id": "S11M_L10A_v21mb2_rep01",
+  "sample_id": "Li2021_MDM2_TSFAEYWNLAMP_Kd",
+  "peptide_name": "S11M_L10A",
+  "model_id": "v21mb2",
+  "replica": 1,
+  "setup": "/home/ruigengji/JAXPBSA/experiments/2026-11-14_ppi_bioemu2_starts/md/S11M_L10A/v21mb2/setup",
+  "seeds": {
+    "velocity": 2026681061,
+    "integrator": 2026682061,
+    "barostat": 2026683061
+  },
+  "dt_ps": 0.002,
+  "frame_steps": 5000,
+  "chunk_steps": 500000,
+  "nvt_steps": 50000,
+  "npt_steps": 500000,
+  "eq_restraint_k": 0.0,
+  "nvt_done": true,
+  "npt_done": true,
+  "chunks_done": 20,
+  "prod_target_history": [
+    10000000
+  ],
+  "contexts": [
+    {
+      "stage": "nvt",
+      "chunk": null,
+      "integrator_seed": 2026682061,
+      "device": {
+        "platform": "CUDA",
+        "DeviceIndex": "0",
+        "DeviceName": "NVIDIA GeForce RTX 4080",
+        "Precision": "mixed"
+      }
+    },
+    {
+      "stage": "npt",
+      "chunk": null,
+      "integrator_seed": 2026689980,
+      "barostat_seed": 2026690980,
+      "device": {
+        "platform": "CUDA",
+        "DeviceIndex": "0",
+        "DeviceName": "NVIDIA GeForce RTX 4080",
+        "Precision": "mixed"
+      }
+    },
+    {
+      "stage": "prod",
+      "chunk": null,
+      "integrator_seed": 2026697899,
+      "barostat_seed": 2026698899,
+      "device": {
+        "platform": "CUDA",
+        "DeviceIndex": "0",
+        "DeviceName": "NVIDIA GeForce RTX 4080",
+        "Precision": "mixed"
+      }
+    }
+  ],
+  "stage_wall_s": {
+    "nvt": 10.13,
+    "npt": 112.95,
+    "prod_chunk_0000": 117.4,
+    "prod_chunk_0001": 117.63,
+    "prod_chunk_0002": 117.46,
+    "prod_chunk_0003": 117.58,
+    "prod_chunk_0004": 117.88,
+    "prod_chunk_0005": 117.88,
+    "prod_chunk_0006": 117.82,
+    "prod_chunk_0007": 118.04,
+    "prod_chunk_0008": 118.15,
+    "prod_chunk_0009": 118.2,
+    "prod_chunk_0010": 118.02,
+    "prod_chunk_0011": 118.09,
+    "prod_chunk_0012": 118.11,
+    "prod_chunk_0013": 117.98,
+    "prod_chunk_0014": 118.01,
+    "prod_chunk_0015": 118.27,
+    "prod_chunk_0016": 118.18,
+    "prod_chunk_0017": 118.21,
+    "prod_chunk_0018": 118.21,
+    "prod_chunk_0019": 118.34
+  },
+  "complete": true,
+  "openmm": "8.5.2",
+  "host": "yayoi42.cluster.local"
+}

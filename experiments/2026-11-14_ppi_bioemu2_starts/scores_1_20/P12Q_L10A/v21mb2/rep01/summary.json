@@ -1,0 +1,99 @@
+{
+  "run_id": "P12Q_L10A_v21mb2_rep01",
+  "sample": "P12Q_L10A",
+  "model": "v21mb2",
+  "replica": "rep01",
+  "prepared": "/home/ruigengji/JAXPBSA/experiments/2026-11-14_ppi_bioemu2_starts/prepared/P12Q_L10A/v21mb2",
+  "dcd": "/home/ruigengji/JAXPBSA/experiments/2026-11-14_ppi_bioemu2_starts/md/P12Q_L10A/v21mb2/rep01/analysis/solute_dry.dcd",
+  "dcd_exists": true,
+  "replica_complete": true,
+  "window_ns": [
+    1.0,
+    20.0
+  ],
+  "stride_frames": 1,
+  "frame_ps": 10.0,
+  "out": "/home/ruigengji/JAXPBSA/experiments/2026-11-14_ppi_bioemu2_starts/scores_1_20/P12Q_L10A/v21mb2/rep01",
+  "n_frames_scored": 1900,
+  "n_valid": 1900,
+  "n_flagged": 0,
+  "flags": [],
+  "delta_g_mmpbsa_mean": -57.43277299105308,
+  "delta_g_mmpbsa_sd": 4.809114556992795,
+  "components_mean": {
+    "e_coul_rl": -230.69979440333805,
+    "e_lj_rl": -58.15086652542355,
+    "delta_g_pb": 237.0758327525821,
+    "delta_g_sa": -5.657944814873576
+  },
+  "block_means": {
+    "1-4ns": -56.579219866059724,
+    "4-7ns": -57.55525764079458,
+    "7-10ns": -55.67615409883147,
+    "10-13ns": -57.81577302132484,
+    "13-16ns": -58.36801944592405,
+    "16-19ns": -58.72940456572808,
+    "19-20ns": -57.051200914020285
+  },
+  "autocorr_lag_ps_below_1_over_e": 10.0,
+  "autocorr_first_lags": [
+    1.0,
+    0.243,
+    0.213,
+    0.171,
+    0.159,
+    0.183,
+    0.182,
+    0.15,
+    0.111,
+    0.099,
+    0.1,
+    0.111,
+    0.108,
+    0.099,
+    0.125,
+    0.11,
+    0.091,
+    0.079,
+    0.083,
+    0.092,
+    0.069
+  ],
+  "autocorr_integrated_tau_ps": 77.3,
+  "autocorr_sokal_window_ps": 390.0,
+  "n_eff_estimate": 245.8,
+  "autocorr_note": "diagnostic of delta_g_mmpbsa over valid frames at the scored stride; sets the frame-spacing rule (design \u00a74.1, 2026-10-15), not a statistical weight",
+  "sizing": {
+    "source": "pilot 1900 \u5e27",
+    "fluctuation_allowance": 0.0,
+    "reach": 5.7,
+    "margin_min": 7.852581802737352,
+    "margin_flag": 0.7852581802737353,
+    "padding": 13.552581802737352,
+    "padding_lig": 7.852581802737352,
+    "grid": [
+      161,
+      161,
+      161
+    ],
+    "grid_lig": [
+      193,
+      193,
+      161
+    ],
+    "min_margin_on_sizing_frames": 9.11365258993278,
+    "min_margin_lig_on_sizing_frames": 2.724804938794999
+  },
+  "analyzer_defaults": "OnlineMMPBSA defaults (frozen main 3737870); only pilot_coords_A given",
+  "init_incl_warmup_s": 31.4,
+  "warmup_s": 30.46,
+  "ms_per_frame_this_call": {
+    "median": 114.71,
+    "n": 1900
+  },
+  "device": "cuda:0",
+  "host": "yayoi42.cluster.local",
+  "jax": "0.10.2",
+  "openmm": "8.5.2",
+  "units": "kcal/mol (analyzer output); \u00c5 for margins and areas"
+}

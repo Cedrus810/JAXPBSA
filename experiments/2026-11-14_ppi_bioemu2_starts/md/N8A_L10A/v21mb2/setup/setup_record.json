@@ -1,0 +1,133 @@
+{
+  "sample_id": "Li2021_MDM2_TSFAEYWALASP_Kd",
+  "peptide_name": "N8A_L10A",
+  "model_id": "v21mb2",
+  "prepared": "/home/ruigengji/JAXPBSA/experiments/2026-11-14_ppi_bioemu2_starts/prepared/N8A_L10A/v21mb2",
+  "solvation_seed": 20261011,
+  "forcefield": [
+    "amber/ff14SB.xml",
+    "amber/tip3p_standard.xml"
+  ],
+  "padding_nm": 1.2,
+  "ionic_strength_M": 0.15,
+  "neutralize": true,
+  "n_solute_atoms": 1631,
+  "n_atoms": 24822,
+  "added_residues": {
+    "HOH": 7715,
+    "NA": 21,
+    "CL": 25
+  },
+  "box_vectors_nm": [
+    [
+      6.415,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      6.415,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      6.415
+    ]
+  ],
+  "pme_cutoff_nm": 1.0,
+  "constraints": "HBonds",
+  "rigid_water": true,
+  "minimisation": {
+    "tolerance_kJ_mol_nm": 10.0,
+    "max_iterations": "until converged",
+    "stage1": "omega + CA-chirality torsion restraints, k=10000.0 kJ/mol/rad^2, theta0=prepared",
+    "stage2": "unrestrained",
+    "E_before_kJ_mol": -158832.56644982495,
+    "E_stage1_incl_restraint_kJ_mol": -416830.57570701814,
+    "E_after_kJ_mol": -416883.7541718129,
+    "max_force_after_kJ_mol_nm": 2200.728905883152,
+    "stereo_terms": 188,
+    "stereo_class_changes": 0,
+    "max_stereo_dihedral_shift_deg": 6.12,
+    "largest_solute_force_at_restraint_release_kJ_mol_nm": [
+      [
+        1082.7,
+        "A:TYR76.OH"
+      ],
+      [
+        1080.4,
+        "A:TYR60.OH"
+      ],
+      [
+        1080.1,
+        "A:TYR76.HH"
+      ],
+      [
+        1072.3,
+        "A:TYR60.HH"
+      ],
+      [
+        1014.8,
+        "A:THR49.HG1"
+      ]
+    ],
+    "c3_checks": {
+      "passed": true,
+      "focus_residues": [
+        "A:25",
+        "A:26",
+        "B:10",
+        "B:11",
+        "B:12",
+        "B:8"
+      ],
+      "junction": {
+        "A25-A26 C-N": 1.339,
+        "A25-A26 CA-C-N": 119.2,
+        "A25-A26 O-C-N": 122.7,
+        "A25-A26 C-N-CA": 126.4,
+        "B11-B12 C-N": 1.35,
+        "B11-B12 CA-C-N": 118.9,
+        "B11-B12 O-C-N": 122.2,
+        "B11-B12 C-N-CA": 123.6,
+        "B11-B12 C-N-CD": 126.7,
+        "A25 N-CA": 1.483,
+        "A25 N-CA-C": 113.2,
+        "A26 N-CA": 1.48,
+        "A26 N-CA-C": 115.9,
+        "B11 N-CA": 1.472,
+        "B11 N-CA-C": 111.8,
+        "B12 N-CA": 1.464,
+        "B12 N-CA-C": 112.9,
+        "B12 N-CD": 1.459,
+        "B12 CD-CG": 1.528,
+        "B12 CG-CB": 1.525,
+        "B12 CB-CA": 1.533,
+        "B12 CD-N-CA": 109.5,
+        "B12 N-CA-CB": 105.0,
+        "B12 CA-CB-CG": 102.5,
+        "B12 CB-CG-CD": 102.4,
+        "B12 CG-CD-N": 106.2,
+        "B12 ring_torsions_deg": [
+          33.0,
+          -37.4,
+          28.9,
+          -8.5,
+          -15.4
+        ],
+        "B12 pucker": "Cg-endo"
+      }
+    },
+    "wall_s": 5.03
+  },
+  "device": {
+    "platform": "CUDA",
+    "DeviceIndex": "0",
+    "DeviceName": "NVIDIA GeForce RTX 2080 Ti",
+    "Precision": "mixed"
+  },
+  "openmm": "8.5.2",
+  "host": "kasuga02",
+  "wall_s": 13.44
+}

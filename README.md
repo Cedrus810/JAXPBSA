@@ -1,5 +1,7 @@
 # JAXPBSA
 
+[**中文 →**](README.zh.md)
+
 GPU Poisson–Boltzmann / MM-PBSA binding-energy analysis in JAX. Two modes:
 
 - **offline** — batch over OpenMM trajectories: `ΔG_PB = G_C − G_R − G_L` per frame,
@@ -20,6 +22,10 @@ python scripts/reproduce_paper.py --out experiments/2026-11-06_paper_closeout/re
 This entry needs numpy, scipy and matplotlib. The compact local review bundle freezes
 source and reports; full MD/PBSA regeneration requires the separately retained inputs,
 trajectories and per-frame records. A public data archive has not been published.
+
+The working manuscript/SI are now v0.4 and add a separate [MDM2–PMI supplement](experiments/2026-11-13_ppi_closeout/report.md). Reproduce its statistics, numerical diagnostics, corrected diagnostic-clock mapping and figure with `python scripts/analyze_ppi_r4.py`. It reads existing PPI CSV/JSON inputs; the November 6 review archive retains v0.2.
+
+**PPI manuscript closeout (2026-11-16):** the BioEmu2 starting-structure control is complete (48 × 20 ns replicas; 91,200 offline-scored frames; zero numerical flags) and is included in manuscript/SI v0.4. Primary Spearman ρ is 0.571 versus 0.476 from template starts; both cohorts retain 20/28 concordant pairs. No between-cohort difference test was performed. The new cohort's MD ΔSASA point estimate is 0.619; a ranking advantage from PBSA or changing starts has not been established. See the [run record and source tables](experiments/2026-11-14_ppi_bioemu2_starts/README.md) and SI S8. Missing new-cohort baselines, C/R numerical resolution and P12Q pose evidence remain explicit limitations; further calculations are deferred beyond this manuscript closeout.
 
 ## What it computes
 

@@ -62,6 +62,16 @@ def kabsch(P, Q):
     return R, qc - R @ pc
 
 
+def production_time_ps(frame, status):
+    """Elapsed production time of a saved frame, independent of chunk/DCD clocks.
+
+    run_peptide_md steps before writing each model: zero-based frame 0 is at
+    dt_ps * frame_steps, rather than time zero. mdtraj's per-file time resets
+    for every chunk and must not be used as an elapsed-production clock.
+    """
+    return (frame + 1) * (status["dt_ps"] * status["frame_steps"])
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--packet", type=Path, default=PACKET)
@@ -143,7 +153,7 @@ def main():
                     jv, jf = geo.junction_report(res, X[:n_sol] * 10.0, JUNCTIONS)
                     for c in ch:
                         stereo_changed[c["label"]] = stereo_changed.get(c["label"], 0) + 1
-                    rows.append(dict(frame=f, time_ps=float(tr.time[k]), stereo_class_changes=len(ch),
+                    rows.append(dict(frame=f, time_ps=production_time_ps(f, status), stereo_class_changes=len(ch),
                                      receptor_CA_rmsd_A=rmsd(rec_ca),
                                      peptide_CA_rmsd_receptor_frame_A=rmsd(lig_ca),
                                      peptide_CA12_shift_A=float(np.linalg.norm(Y[lig_ca12] - ref_nm[lig_ca12]) * 10),
@@ -175,6 +185,8 @@ def main():
             if len(parts) >= 6:
                 logs.setdefault("T_K", []).append(float(parts[3])); logs.setdefault("density", []).append(float(parts[5]))
     summary = dict(run_id=a.run_id, frames_total=frame, chunks_used=len(chunks), dry_frames=n_dry,
+                   time_convention="elapsed production ps: (frame + 1) * dt_ps * frame_steps",
+                   source_frame_interval_ps=status["dt_ps"] * status["frame_steps"],
                    dry_stride=a.dry_stride, diag_stride=a.diag_stride, n_solute_atoms=n_sol,
                    quantiles_p5_p50_p95={k: q(k) for k in rows[0] if k not in ("frame", "time_ps", "stereo_class_changes",
                                                                                   "junction_terms_outside_4sigma")},

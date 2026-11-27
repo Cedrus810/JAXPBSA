@@ -74,3 +74,6 @@ experiments/**/*
 experiments/**/sources/**
 experiments/2026-10-10_peptide_samples/raw/**
 experiments/2026-11-06_paper_closeout/**
+
+# mpl cache
+experiments/**/mpl-cache/

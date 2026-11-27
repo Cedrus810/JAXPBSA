@@ -1,0 +1,89 @@
+{
+  "run_id": "S11M_L10A_v21mb1_rep02",
+  "sample_id": "Li2021_MDM2_TSFAEYWNLAMP_Kd",
+  "peptide_name": "S11M_L10A",
+  "model_id": "v21mb1",
+  "replica": 2,
+  "setup": "/home/ruigengji/JAXPBSA/experiments/2026-11-14_ppi_bioemu2_starts/md/S11M_L10A/v21mb1/setup",
+  "seeds": {
+    "velocity": 2026671062,
+    "integrator": 2026672062,
+    "barostat": 2026673062
+  },
+  "dt_ps": 0.002,
+  "frame_steps": 5000,
+  "chunk_steps": 500000,
+  "nvt_steps": 50000,
+  "npt_steps": 500000,
+  "eq_restraint_k": 0.0,
+  "nvt_done": true,
+  "npt_done": true,
+  "chunks_done": 20,
+  "prod_target_history": [
+    10000000
+  ],
+  "contexts": [
+    {
+      "stage": "nvt",
+      "chunk": null,
+      "integrator_seed": 2026672062,
+      "device": {
+        "platform": "CUDA",
+        "DeviceIndex": "0",
+        "DeviceName": "NVIDIA GeForce RTX 3090",
+        "Precision": "mixed"
+      }
+    },
+    {
+      "stage": "npt",
+      "chunk": null,
+      "integrator_seed": 2026679981,
+      "barostat_seed": 2026680981,
+      "device": {
+        "platform": "CUDA",
+        "DeviceIndex": "0",
+        "DeviceName": "NVIDIA GeForce RTX 3090",
+        "Precision": "mixed"
+      }
+    },
+    {
+      "stage": "prod",
+      "chunk": null,
+      "integrator_seed": 2026687900,
+      "barostat_seed": 2026688900,
+      "device": {
+        "platform": "CUDA",
+        "DeviceIndex": "0",
+        "DeviceName": "NVIDIA GeForce RTX 3090",
+        "Precision": "mixed"
+      }
+    }
+  ],
+  "stage_wall_s": {
+    "nvt": 32.57,
+    "npt": 399.62,
+    "prod_chunk_0000": 409.97,
+    "prod_chunk_0001": 411.24,
+    "prod_chunk_0002": 411.75,
+    "prod_chunk_0003": 411.47,
+    "prod_chunk_0004": 412.51,
+    "prod_chunk_0005": 412.61,
+    "prod_chunk_0006": 411.66,
+    "prod_chunk_0007": 410.81,
+    "prod_chunk_0008": 411.67,
+    "prod_chunk_0009": 413.54,
+    "prod_chunk_0010": 412.54,
+    "prod_chunk_0011": 413.99,
+    "prod_chunk_0012": 413.06,
+    "prod_chunk_0013": 413.07,
+    "prod_chunk_0014": 413.69,
+    "prod_chunk_0015": 411.84,
+    "prod_chunk_0016": 412.31,
+    "prod_chunk_0017": 413.19,
+    "prod_chunk_0018": 411.39,
+    "prod_chunk_0019": 411.51
+  },
+  "complete": true,
+  "openmm": "8.5.2",
+  "host": "yayoi10.cluster.local"
+}

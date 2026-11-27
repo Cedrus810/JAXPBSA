@@ -1,0 +1,91 @@
+{
+  "run_id": "PMI-M4_v21mb1_rep02",
+  "frames_total": 2000,
+  "chunks_used": 20,
+  "dry_frames": 2000,
+  "time_convention": "elapsed production ps: (frame + 1) * dt_ps * frame_steps",
+  "source_frame_interval_ps": 10.0,
+  "dry_stride": 1,
+  "diag_stride": 1,
+  "n_solute_atoms": 1652,
+  "quantiles_p5_p50_p95": {
+    "receptor_CA_rmsd_A": {
+      "5": 0.641,
+      "50": 0.941,
+      "95": 1.264
+    },
+    "peptide_CA_rmsd_receptor_frame_A": {
+      "5": 0.59,
+      "50": 0.895,
+      "95": 1.498
+    },
+    "peptide_CA12_shift_A": {
+      "5": 0.548,
+      "50": 1.425,
+      "95": 3.009
+    },
+    "min_rec_pep_heavy_A": {
+      "5": 2.551,
+      "50": 2.692,
+      "95": 2.872
+    },
+    "nearest_waterO_A_HOH1_A": {
+      "5": 0.63,
+      "50": 1.413,
+      "95": 2.544
+    },
+    "nearest_waterO_A_HOH185_A": {
+      "5": 0.733,
+      "50": 1.504,
+      "95": 2.245
+    },
+    "nearest_waterO_A_HOH186_A": {
+      "5": 5.425,
+      "50": 6.492,
+      "95": 7.069
+    },
+    "nearest_waterO_B_HOH74_A": {
+      "5": 0.671,
+      "50": 1.544,
+      "95": 2.272
+    },
+    "junction_A25-A26_C-N": {
+      "5": 1.296,
+      "50": 1.335,
+      "95": 1.375
+    },
+    "junction_A25-A26_O-C-N": {
+      "5": 117.8,
+      "50": 122.2,
+      "95": 126.6
+    },
+    "junction_A25-A26_C-N-CA": {
+      "5": 119.1,
+      "50": 124.1,
+      "95": 129.3
+    },
+    "junction_B11-B12_C-N": {
+      "5": 1.313,
+      "50": 1.353,
+      "95": 1.393
+    },
+    "junction_B11-B12_O-C-N": {
+      "5": 117.2,
+      "50": 121.3,
+      "95": 125.7
+    },
+    "junction_B11-B12_C-N-CA": {
+      "5": 118.9,
+      "50": 123.75,
+      "95": 128.5
+    }
+  },
+  "junction_frames_outside_4sigma": 11,
+  "log_means": {
+    "T_K": 298.5358,
+    "density": 1.0171
+  },
+  "stereo_terms": 188,
+  "stereo_class_changes_frames_by_term": {},
+  "note": "diagnostic report only; no acceptance thresholds applied"
+}
