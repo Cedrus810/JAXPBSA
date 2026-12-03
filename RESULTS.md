@@ -2923,3 +2923,59 @@ D3（`docs/BRD4_GRID_DIAGNOSIS_PLAN_20261025.md` §8.3a）。21 副本 × q3 帧
 - 按用户“塞进正文收口”要求，正文/SI v0.4 已纳入该起点敏感性对照，保留未建立排序增益的结论。后续控制与 C/R 诊断不作为本轮稿件收口条件。11 月 6 日审阅压缩包仍是 v0.2，未重新打包、发布或投稿。
 
 源表：本批 `stats/experiment_endpoints.csv`、`experiment_samples.csv`；正文方法 §2.4/§2.6、结果 §3.3、讨论和结论；SI S8 Tables S11–S12。生成记录的包版本为 null，精确源码/checkpoint 版本未固定。
+
+## 24. JAXPBSA 2.0 Phase 1–2：单态核心与 APBS 3.4.1 对拍（2026-12-02，181 CPU）
+
+- **重构不改输出**：CPU fp64 9 个算例 `rtol=1e-8`、迭代数完全相同；S4 `TripletSolver` CPU fp32 重构前后 ΔG_PB = 852.2305105484191，四项能量与迭代数 [9, 9, 8] 逐位相同。详见 `experiments/2026-12-01_jaxpbsa2_phase1/README.md`。
+- **制造解**：常系数七点格式 max 误差 8.32e-3 → 2.08e-3 → 5.18e-4（h 0.5 → 0.125），比值 4.01/4.00。
+- **APBS 3.4.1 固定离散场**（`mg-manual`/`lpbe`/`bcfl zero`/`spl0`/`srfm mol`，无盐，h 0.5）：原始场与能量差均为 4.97e-4，等于源项常数比 4π·l_B,vac/zmagic = 7046.49/7042.98 = 1.0004977。剥离后，ion/dipole/s4lig 全场最大相对差 4.0e-7/3.8e-7/6.3e-7，APBS 势在 JAX 算子下的相对残差 8.9e-7/5.4e-7/1.3e-6，单态能差 −8.3e-4/−2.5e-4/−7.9e-3 kT。
+- **常数来源**：`KT_TO_KCAL = 0.5921868` ÷ R(0.0019872 kcal/mol/K) = 298.00 K，注释写 298.15 K；0.15/298 = 5.0e-4。主工程冻结，未改。用户 2026-12-02 原话："先保持现状"——`KT_TO_KCAL` 不改。
+- **APBS 3.4.1 自主构图**（JAX binary SES，探针 1.4、swin 0）：面介电不同比例 0.035%/0.042%/0.25%；界面节点 RMS 9.7/7.3/6.4 kT/e，全场 RMS 0.34/0.27/0.62 kT/e；单态能差（剥离常数后）−0.04/−0.88/+3.00 kT。详见 `experiments/2026-12-01_jaxpbsa2_apbs_compare/README.md`。
+- 容差：用户 2026-12-02 定（原话："可"）：固定离散场对拍容差为剥离源项常数比后 全场最大差/峰值 ≤ 1e-5、APBS 势在 JAX 算子下的相对残差 ≤ 1e-5；依据 APBS etol 1e-6，实测场误差 4e-7–6e-7、残差 5e-7–1.3e-6；只用于固定离散场，不用于自主构图。三个算例均在容差内。
+- **Phase 3 Task 3.2（APBS 一致的 `srfm mol`）**：ion/dipole/s4lig 面介电与 APBS 3.4.1 逐面相同（823,875/823,875/2,738,019 面，0 不同）；剥离常数比后场最大差/峰值 4.0e-7/3.8e-7/6.1e-7，残差 8.9e-7/5.4e-7/1.26e-6，在 1e-5 容差内。详见对拍 README §5。
+- **Phase 3 Task 3.3（`srfm smol`）**：面介电与 APBS 3.4.1 最大相对差 3.2e-7（DX 6 位有效数字）；剥离常数比后场最大差/峰值 5.5e-7/5.9e-7/4.9e-7，残差 9.5e-7/6.9e-7/1.25e-6。详见对拍 README §6。
+- **Phase 3 Task 3.4（线性盐 0.15 M）**：面介电与离子可及度与 APBS 3.4.1 逐点 0 不同；用 APBS 常数重解后场最大差/峰值 5.9e-7/7.4e-7/5.8e-7，残差 8.7e-7/8.8e-7/9.4e-7。zkappa2 之比 1.000517（比源项常数比多 1.9e-5，来源未核实）。详见对拍 README §7。
+- **Phase 3 Task 3.5（`bcfl sdh`/`mdh`）**：12 个算例（ion、dipole、quad、s4lig；无盐与 0.15 M）壳层值与 APBS 3.4.1 最大相对差 ≤ 3.5e-6，场最大差/峰值 ≤ 7.6e-7，残差 ≤ 3.5e-6。四极算例证实 `sdh` 的四极项一致。APBS 内部边界用 SI 常数的 Bjerrum 长度，与源项 zmagic/4π 差 1.15e-5。详见对拍 README §8。
+- **Phase 3 Task 3.6（`mg-auto`/`bcfl map`）**：ion/dipole/s4lig 两层 focusing（cglen 64、fglen 24）各层网格与 APBS 3.4.1 一致（s4lig 日志仅 3 位小数）；剥离源项常数比后场最大差/峰值 4.25e-7/3.34e-7/7.47e-7，分区能量差 −9.27e-4/−4.18e-4/−1.44e-2 kT。三层中间层平移由独立 APBS 算例锁定。详见对拍 README §9。
+- **Phase 3 Task 3.7（`chgm spl2/spl4`）**：ion/dipole/s4lig 六个 APBS 3.4.1 对拍中，电荷图最大差 ≤ 4.9e-7（DX 精度）；剥离源项常数比后场最大差/峰值 ≤ 7.4e-7、APBS 势相对残差 ≤ 3.0e-6。`spl2` 体积能量差 ≤ 0.0051 kT，`spl4` 点能量差 ≤ 0.0043 kT。`spl2` 与 `usemap charge` 使用 ½Σρu·h³，`spl4` 保持原子三线性点能量。详见对拍 README §10。
+- **3.6 审查修复后（APBS 常数直接求解）**：8 个 `mg-auto` 算例（ion/dipole/s4lig，第一层 zero/sdh，无盐与 0.15 M）场最大差/峰值 ≤ 8.6e-7，残差 ≤ 2.2e-6，能量差 ≤ 9.0e-4 kT。APBS 常数核实：源项、盐项用 cgs（zmagic 7042.98371，zkappa2(0.15) 1.2723949），边界用 SI，两者 Bjerrum 长度比 0.99998797。详见对拍 README §9.1。
+- **Phase 3 Task 3.8（`write atompot`、能量分量、`PRINT`）**：`sample_grid` 与 APBS `Vgrid_value` 的标量 C 参考逐位相等；ion/dipole/s4lig 两 ELEC 溶剂化能差 1.24e-9/9.92e-10/8.77e-9 kT，`atompot` 文件按 `%12.6e` 精度逐值一致，逐原子能量差 ≤ 7.17e-9 kT。fixed/dielectric 的 APBS 日志只有 6 位有效数字，s4lig 分量换算差 0.01016 kT 属日志舍入。相关测试 53 passed。详见对拍 README §11。
+- **ion 溶剂化能网格加密（只记录）**：h=1.0/0.5/0.25 Å 分别为 −126.013906/−129.764663/−124.975656 kT；三次均收敛，但没有观察到单调趋近 Born −138.4 kT。按计划不设门槛，也不宣称已经收敛。证据：`experiments/2026-12-01_jaxpbsa2_apbs_compare/ion_born_convergence/report.json`。
+- **Phase 3 Task 3.9（批处理）**：3 分子、49³、CPU fp64、`dh_netcharge` 基准：冷启动 3 个静态原点编译 3 次，2.980 s/帧；热调用新增编译 0 次，中位数 0.417 s/帧。三个分子的势、原子势、迭代数与能量均与各自 `solve_potential` 逐位相等。原点子组编译是为保持逐位相等而采用的实现取舍。详见 `experiments/2026-12-02_jaxpbsa2_batch/README.md`。
+- **3.8/3.9 验收修复（2026-12-03）**：有盐 mobile 能量 ion/dipole 与 APBS 3.4.1 为 0.0967367/0.0967369、0.00427692/0.00427693 kT（日志 6 位精度内）；批处理同组 3 个不同原点冷编译 1 次（原 3 次），热 0.456 s/帧，势差 ≤ 1.7e-11、迭代数相同。
+- **3.10 profiling（2026-12-03，181 2080 Ti，fp32）**：S4 复合物单帧稳态 MG 65.0 ms / Jacobi 187.1 ms，溶剂态 PDE 占 74% / 93%；配体 h 0.25 单帧 82.2 ms，其中构图 27.3 ms（首次编译 81 s）。V-cycle 3.63 ms；审查后分开计时：细层限制 0.20 ms ≈ 拷贝 0.23 ms，延拓 1.52 ms 为原目标。GPU 空闲重测无散射纯 JAX 延拓：fp32 1.34→0.30 ms（拷贝 0.24 ms）、fp64 2.13→0.38 ms（拷贝 0.33 ms），两精度逐位相同。因此停止 CUDA 延拓，采用纯 JAX 改写。详见 `experiments/2026-12-03_jaxpbsa2_profile/README.md` §5。
+- **3.10 采用纯 JAX 延拓后重新 profiling（2026-12-03）**：S4 复合物完整单帧 64.98→52.66 ms、溶剂态 PDE 48.25→34.30 ms、迭代数 9→9；配体 82.21→60.49 ms、PDE 30.90→22.35 ms、迭代数 8→8；单离子 5.19→4.46 ms、PDE 4.39→3.63 ms、迭代数 6→6。V-cycle 3.635→2.383 ms，细层限制+延拓往返 1.318→0.341 ms，PDE fusion 320→222。第 1 层以下粗层尾部单 jit 0.626 ms（V-cycle 的 26.3%），粗层 `_smooth` 128 个 fusion、最粗层 98 个；**下一项 CUDA 算子改为粗层尾部合并**。配体构图拆分：ion dilation 13.23 ms、probe dilation/erosion 5.64/5.72 ms、harmonic smooth 3.75 ms、栅格化 0.22 ms；dilate HLO 已融合，暂不作第一项。详见 `experiments/2026-12-03_jaxpbsa2_profile_after_prolong/README.md`。
+- **3.10 第二项：稠密粗层尾部（2026-12-03，181 2080 Ti，fp32）——默认已改，结果不再与此前逐位相同。** 第 k≥1 层以下的尾部每次求解预先算成矩阵，与逐次光滑是同一线性映射：fp64 下两者差 ≤ 4.5e-16；fp32 下与 fp64 参考的误差同一量级，3.3e-8 vs 2.7e-8。S4 复合物 / 配体 / 单离子迭代数 9/8/6 不变，ΔG 相对差 ≤ 8e-8；溶剂态 PDE 34.31→33.70、22.41→21.38、3.59→2.56 ms；S4 复合物完整单帧 48.97→48.53 ms（两种模式交替各 30 次）。用户 2026-12-03 原话："可以 但是标一下"：默认 `mg_coarse="dense"`，设 `"sweeps"` 可复现旧结果；CUDA 粗层尾部不做，收益上限约为 PDE 的 9%（估算，未测）。证据：`experiments/2026-12-03_jaxpbsa2_dense_coarse/README.md`。
+
+## 25. JAXPBSA 2.0 Phase 4.1：固定离散场上的伴随（2026-12-03，181 CPU）
+
+- 新增 `solve_state_diff`：把壳层势 `g` 与内点修正 `v` 分开，在完整网格上解 `M A M v + (I−M)v = M(b−Ag)`，用 `jax.lax.custom_linear_solve` 对 `b`、ε 面、κ̄² 与壳层值求导。`solve_state`、`PBParams` 默认值和现有 MM/PBSA 路径未改。
+- 前向 PCG 的相对容差按原方程 `‖b‖` 与修正方程 RHS 范数之比缩放，因此 17³ 代表算例在 Jacobi、MG `sweeps`、MG `dense` 下迭代数与 `solve_state` 相同，解差 ≤ 7.2e-15；零 RHS 与暖启动口径一致。伴随求解使用常规 `tol`，预条件器内部视为黑盒。
+- `tests/test_pb_differentiable.py` 12 passed：q 两原子、20 个随机 ε 面、20 个随机 κ̄² 节点、20 个随机壳层点，以及 MG dense 预条件下的梯度。中心差分 δ 扫描后分别取 q=1e-4、ε=1e-3、κ̄²=1e-2、壳层=1e-2；绝对误差峰值约 2e-7、1.1e-6、6.4e-6、1.5e-8，容差取峰值 ×10。
+- 联合 `test_pb_differentiable`、`test_pb_single_state`、`test_pb_golden`、`test_pb_standalone`、`test_pb`：41 passed。非线性 Newton 与 DST 路径仍明确不支持导数。
+
+## 26. JAXPBSA 2.0 Phase 4.2：坐标导数与原子力（2026-12-03，181 CPU）
+
+**2026-12-03 验收修复**：`gauss_selfcorr=True`（`PBParams` 默认）时力路径原会把按 spl0 标定、对坐标只连续的自项修正加进 spl2/spl4 能量（单离子 h=0.5 实测能量 −328.50→−1133.12 kcal/mol，跨格子中点 x=0.25 力 +103.2→−104.9 kcal/mol/Å）。改为 `make_force_solver` 拒绝 `gauss_selfcorr=True`，删去力能量中的修正项；新增拒绝测试，`test_pb_forces` 13 passed。
+
+
+- 新增 `pb/forces.py`：`make_force_solver`/`solve_forces` 组合 gaussian 构图、spl2/spl4 电荷分配、`solve_state_diff` 与两态能量，返回 `force_kcal_mol_A = -dG/dx`。支持 `zero`、`dh_netcharge`、`mdh`、`sdh` 溶剂边界和 `zero`/`coulomb` 参考边界；默认 MM/PBSA 路径未改。
+- spl2 使用体积能 `½Σρu·h³`；spl4 使用与 B-spline 分配互为伴随的 `½Σqᵢ·B₄u(rᵢ)`，避免三线性插值破坏 C³ 力。新增向量化分配/插值，控制 spl4 反传编译规模。
+- 发现并修复 B-spline 节点处 `jnp.where`/`abs` 自动微分选中错误单侧分支的问题；spl2/spl4 权重注册与 APBS `dbspline2/dbspline4` 一致的 `custom_jvp`，前值不变、节点配分函数梯度为 0。
+- `tests/test_pb_forces.py` 12 passed：ion/dipole × spl2/spl4、坐标相关边界、S4 配体 4 个坐标分量、非光滑表面/非线性/spl0 拒绝路径。代表最大绝对差：ion spl2 3.1e-7、ion spl4 1.2e-8、dipole spl2 2.3e-7、dipole spl4 2.4e-8、S4 配体 1.4e-9 kcal/mol/Å。
+- 孤立偶极平移诊断（gaussian + spl2，零边界）：h=1.0/0.5/0.25 Å 的 `|ΣF|/max|F_i|` 为 3.85e-15/9.32e-15/1.51e-14，三个网格都收敛；按设计只记录，不设门槛。
+- 联合 `test_pb_forces`、`test_pb_charges_bspline`、`test_pb_differentiable`、`test_pb_single_state`、`test_pb_golden`、`test_pb_standalone`、`test_pb`：67 passed。证据：`experiments/2026-12-03_jaxpbsa2_forces/README.md`。
+- 限制：Gaussian 密度在 3σ 紧凑截断处不连续，有限差分不能跨越截断；当前 `gaussian_gap` 的 GCS 表面含二值栅格化，坐标梯度恒为 0，已明确拒绝。APBS `calcforce comps` 对拍等待 4.4 的 `srfm spl2/spl4`。
+
+## 27. JAXPBSA 2.0 Phase 4.3：可替换预条件器（2026-12-03，181 CPU）
+
+- 冻结问题集：ion/dipole/S4 配体 × 3 个介电比 × 2 个盐浓度，共 18 个，加 S4 复合物 161×161×193 一个，合计 19 个；fp32 六数组与 fp64 参考解总占 439.3 MB。参考解为 MG-PCG dense、tol=1e-12，全部收敛，relres ≤ 8.7e-13。
+- 新增 `pb/preconditioners.py`：对称 Chebyshev V-cycle 与常系数 DST-I 预条件器；`pb/dst.py` 新增 `constant_coefficient_solve`，原 `poisson_solve` 不变。现有 Jacobi/MG 默认路径未改。
+- 旧 Chebyshev 配置 `degree=2, alpha=4.0` 在两个离子算例上 5000 迭代不收敛，结果作废；默认改为 `degree=4, alpha=2.5`。新配置在 19 个冻结问题上全部收敛。
+- 全量 CPU fp32、真残差 tol=1e-6、每例 3 次稳态中位数：Jacobi/MG/Chebyshev/DST 均 0/19 失败；迭代数分别 127–301、7–15、5–9、21–56；最大真残差分别 9.94e-7、1.00e-6、9.92e-7、9.58e-7。
+- 相对 fp64 参考解的最大 L2 误差分别 2.29e-6 / 9.48e-7 / 1.84e-6 / 2.34e-6，最大绝对误差 1.21e-3 / 1.40e-3 / 1.61e-3 / 1.17e-3；没有候选在解误差上呈系统性优势。
+- 按每例稳态时间比的几何平均：MG 相对 Jacobi **3.71×**；Chebyshev 相对 Jacobi 2.83×、相对 MG **0.763×**；DST 相对 Jacobi 0.483×、相对 MG **0.130×**。12 个 65³ 与 6 个 97³ 配体算例上 MG 均最快。
+- 唯一 S4 复合物上 Chebyshev 2.8465 s、MG 3.0499 s（Chebyshev 快 6.7%），但 n=1 且 Chebyshev 的 L2 误差更大（1.84e-6 vs 7.13e-7），不足以改变默认。
+- 决定：保留 Chebyshev/DST 为新 API 与对照，不接入默认；**不继续实施算子依赖插值 MG**，因为前两个新候选均未超过现有 MG。
+- 限制：本轮只有 CPU 时间；CPU JAX 不提供 `peak_bytes_in_use`，`peak_bytes=null`，未测 GPU 时间或峰值显存。最大算例 MG/Chebyshev setup 65.86/20.77 s、首次求解 100.65/103.75 s，属冷编译成本，不与稳态混用。
+- 回归：preconditioners/multigrid/single_state/golden/standalone/PB 共 **50 passed**；收敛测试覆盖 Chebyshev 默认参数后，preconditioners **6 passed**。证据：`experiments/2026-12-03_jaxpbsa2_preconditioners/README.md`、`report.json`、`summary.json`。

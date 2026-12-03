@@ -2,6 +2,31 @@
 
 对应两份 code review 的回应 + 后续实测。所有性能数字见 [RESULTS.md](./RESULTS.md)。
 
+## 2026-12-02 · JAXPBSA 2.0 Phase 1–2：单态 PB 核心与 APBS 3.4.1 对拍
+
+- Phase 4.3（2026-12-03）：新增 `pb/preconditioners.py` 的对称 Chebyshev V-cycle 与常系数 DST-I 预条件器，`pb/dst.py` 新增 `constant_coefficient_solve`；现有 Jacobi/MG 默认路径未改。冻结 19 个 PB 问题并完成 CPU fp32 基准：四方法均 0/19 失败，MG 相对 Jacobi 稳态几何平均 3.71×；Chebyshev 相对 MG 0.763×，DST 0.130×。Chebyshev 默认由失败的 `degree=2, alpha=4.0` 改为 `degree=4, alpha=2.5`。联合回归 50 passed，默认参数收敛测试 6 passed。GPU 时间与峰值显存未测，`peak_bytes=null`；算子依赖插值 MG 不实施。
+- Phase 4.2（2026-12-03）：新增 `pb/forces.py` 的 `make_force_solver`/`solve_forces`，支持 gaussian + spl2/spl4 的两态能量坐标梯度，以及 zero/dh_netcharge/mdh/sdh 边界；binary/fraction/gaussian_gap 明确拒绝。新增向量化 B-spline 分配/插值与节点 custom JVP，修复节点处单侧分支导致的错误梯度。12 个力测试通过，联合回归 67 passed；孤立偶极平移诊断净力比约 1e-14。
+- Phase 4.2 验收修复（2026-12-03）：`gauss_selfcorr=True`（`PBParams` 默认）时力路径原会把按 spl0 标定、对坐标只连续的自项修正加进 spl2/spl4 能量（单离子 h=0.5 实测能量 −328.50→−1133.12 kcal/mol，跨格子中点 x=0.25 力 +103.2→−104.9 kcal/mol/Å）。改为 `make_force_solver` 拒绝 `gauss_selfcorr=True`，删去力能量中的修正项；新增拒绝测试，`test_pb_forces` 13 passed。
+- Phase 4.1（2026-12-03）：新增 `solve_state_diff`，用 `jax.lax.custom_linear_solve` 包装线性 PCG，支持对 `b`、ε 面、κ̄² 与壳层值求导；`solve_state` 与默认路径未改。前向容差按原方程 `‖b‖` 缩放，迭代数与 `solve_state` 一致；伴随单独求解。12 个梯度/诊断测试通过，联合 golden/standalone/single_state/PB 回归 41 passed。
+- 按 `docs/superpowers/plans/2026-12-01-jaxpbsa-2-0.md` 拆出单态核心：`pb/single_state.py`（`PBProblem`/`SolveConfig`/`solve_state`）、`pb/assemble.py`、`pb/observables.py`、`pb/standalone.py`；NPB Newton 原样搬到 `pb/nonlinear.py`（`energy.py` 重导出）。`make_frame_solver` 改调单态核心；`PBParams` 默认值、离散格式与现有函数语义不变。`charges.py` 只新增 `inside_mask`。
+- 现有输出不变：9 个 CPU fp64 算例按重构前录制值比对通过（`tests/data/pb_golden_v01.json`）；S4 `TripletSolver` CPU fp32 重构前后逐位相同；在线路径测试前后均 31 passed（`experiments/2026-12-01_jaxpbsa2_phase1/README.md`）。
+- 新增 APBS 兼容层：`jaxpbsa/formats/`（PQR、ASCII OpenDX）、`jaxpbsa/apbs/`（旧格式输入解析与第一批支持范围检查、APBS 面图/电荷图导入、`python -m jaxpbsa.apbs` 入口），`scripts/apbs_compare.py`。
+- APBS 3.4.1 对拍（单离子、偶极、S4 配体）：固定离散场下，除源项常数比 1.0004977 外，场误差 4e-7 至 6e-7、残差 5e-7 至 1.3e-6（APBS `etol` 量级）；自主构图差异来自面介电定义，集中在界面。发现 `KT_TO_KCAL` 对应 298.00 K 而非注释中的 298.15 K，按用户 2026-12-02 决定保持现状（RESULTS §24）。
+- 3.10 第一步（2026-12-03）：新增 `scripts/profile_pb2.py`（2.0 单态核心分阶段 profiling，写 JSON/HLO）；181 2080 Ti 上完成三体系 × MG/Jacobi profiling 与 V-cycle 拆分。审查后分开计时：细层限制 0.20 ms ≈ 拷贝，延拓 1.52 ms 为原目标；GPU 空闲重测显示无散射纯 JAX 延拓 fp32/fp64 为 0.30/0.38 ms（拷贝 0.24/0.33 ms）且逐位相同，因此停止 CUDA 延拓并采用纯 JAX 改写。采用后重新 profiling：S4 复合物完整单帧 64.98→52.66 ms、PDE 48.25→34.30 ms，迭代数不变；V-cycle 3.635→2.383 ms。下一项 CUDA 算子改为第 1 层以下粗层尾部（单 jit 0.626 ms，占 V-cycle 26.3%，粗层 128 个 `_smooth` fusion）。
+- **3.10 第二项（2026-12-03）：默认行为变更，结果不再与此前逐位相同。** 用户原话："可以 但是标一下"。MG 粗层尾部默认改为稠密矩阵：`PBParams.mg_coarse`、`SolveConfig.mg_coarse` 默认 `"dense"`。第 k≥1 层以下的尾部在每次求解时预先算成矩阵（`multigrid.build_dense_tail`），与原来的逐次光滑是同一线性映射，只差舍入。181 2080 Ti fp32 结果：S4 复合物 / 配体 / 单离子迭代数相同，ΔG 相对差 ≤ 8e-8；溶剂态 PDE 分别 −1.8% / −4.6% / −29%；S4 复合物完整单帧 48.97→48.53 ms。要复现旧结果，设 `mg_coarse="sweeps"`。非线性 Newton 内部和 `gauss_selfcorr` 仍用逐次光滑。golden 未重录；`u_sum` 的容差原为 atol 1e-12，比中性偶极求和的舍入噪声还紧，改为 1e-8·‖u‖₂。**CUDA 粗层尾部不做**：第 1–3 层剩约 0.3 ms/V-cycle，收益上限约为 S4 复合物 PDE 的 9%（估算，未测）。证据：`experiments/2026-12-03_jaxpbsa2_dense_coarse/`。
+- 3.8/3.9 验收修复（2026-12-03）：`calcenergy comps` 的 mobile 能量在有盐时按 APBS 线性公式计算（原写死为 0），与 APBS 一致到日志 6 位精度；批处理恢复公共原点平移，同组一次编译（3 分子冷编译 3→1 次），与逐个求解势差 ≤ 1.7e-11、迭代数相同；`scripts/benchmark_batch.py` 的逐位相等异常改为报告差值。
+- 3.6/3.7 审查修复（用户"全修"）：`mg-auto` 收敛改为所有层都收敛；`focus_levels` 平移照 APBS 重查上端；focusing 能量的盒面原子取边界值；`mg-auto` 不等间距列入未支持；新增 `apbs/constants.py`（APBS cgs/SI 常数）与 `run_input(constants="apbs")`；对拍脚本不再覆盖 APBS 输出并补残差。8 个 `mg-auto` 对拍（含 `sdh`、0.15 M 盐）场误差 ≤ 8.6e-7、能量差 ≤ 9.0e-4 kT；相关测试 80 passed。
+- Phase 3 Task 3.8：新增 APBS `Vgrid_value` 一致的 `sample_grid`、逐原子固定电荷能量与介电场能量分量；APBS 输入接通 `write atompot flat`、`calcenergy comps`、`PRINT elecEnergy/energy` 的名称/编号加减，并提供 APBS `vunit.h` 常数下的 kJ/mol 换算。ion/dipole/s4lig 两 ELEC 溶剂化能差 ≤ 8.8e-9 kT，`atompot` 文件逐值一致；相关测试 53 passed。ion 网格加密只记录，未观察到单调趋近 Born −138.4 kT。
+- Phase 3 Task 3.9：新增 `pb/batch.py` 的 `plan_batches`/`solve_potential_batch`，按网格形状/h/dtype/原子容量逻辑分组；padding 原子盒外化，物理零电荷原子保留半径。为满足 CPU fp64 逐位相等，原点作为静态子组分别编译。7 个批处理测试通过；3 分子基准冷编译 3 次、热编译 0 次，热中位数 0.417 s/帧，势/原子势/迭代/能量均与逐个求解逐位相等。
+- Phase 3 Task 3.7：新增 `charges.assign_density_bspline`（spl2/spl4）与 `observables.state_energy_volume_kT`；APBS 输入接通 `chgm spl2/spl4`，`spl2` 走体积能量、`spl4` 走点能量。ion/dipole/s4lig 六个对拍：电荷图差 ≤ 4.9e-7、场误差 ≤ 7.4e-7、能量差 ≤ 0.0051 kT；相关测试 42 passed。`mg-auto + spl2` 的分区体积能量尚未实现，已明确拒绝。
+- Phase 3 Task 3.6：新增 `pb/focus.py`（`mg-auto` 层网格、三线性粗到细壳层、按原子分区的 focusing 能量），APBS 输入接通 `mg-auto` 与 `bcfl map`；现有边界函数未改。ion/dipole/s4lig 对拍：场最大差/峰值 ≤ 7.5e-7，能量差 ≤ 0.0145 kT；相关测试 34 passed。
+- Phase 3 Task 3.5：新模块 `jaxpbsa/pb/boundary.py`（`bcfl sdh` 含偶极与无迹四极、`bcfl mdh`），APBS 输入接通；现有 `dh_boundary_values` 未改。与 APBS 3.4.1 的 12 个算例（含四极 `quad`、0.15 M 盐）：壳层差 ≤ 3.5e-6，场误差 ≤ 7.6e-7。
+- Phase 3 Task 3.4：APBS 输入接通线性盐（`ion`，电中性检查；κ̄² = ε_w κ² × APBS 离子可及度，`write kappa` 写可及度）。`surface_mol` 的球内判定改用 APBS 网格坐标系算式（修 2 个取等节点）。与 APBS 3.4.1 三个算例：面介电与可及度逐点 0 不同，APBS 常数重解后场误差 ≤ 7.4e-7。APBS 相关测试 39 passed。
+- Phase 3 Task 3.3：`srfm smol`（`surface_mol.smol_smooth`，九点调和平滑）与 APBS 3.4.1 对拍：面介电最大相对差 3.2e-7（DX 精度），剥离常数比后场误差 ≤ 5.9e-7；APBS 输入接通。
+- Phase 3 Task 3.2：新增 `jaxpbsa/apbs/surface_mol.py`，复现 APBS `srfm mol` 面介电与离子可及图；与 APBS 3.4.1 三个算例逐面 0 不同，场误差 ≤ 6.1e-7（剥离常数比后）。APBS 输入的 `srfm mol` 改用这套图，`write diel*` 写 APBS 布局全 n 层。`tests/test_apbs_surface_mol.py` 7 个新测试；APBS 相关测试 32 passed。
+- Phase 3 Task 3.1：`mg-dummy` 只构图不求解（`apbs/input.py`、`apbs/run.py`、`apbs/__main__.py`）；3 个新测试，`tests/test_apbs_input.py` 13 passed。
+- Phase 1 相关测试 74 passed，Phase 2 相关测试 24 passed（CPU）。GPU 路径未跑对照（更正 2026-12-02：`openmm_dev` 的 JAX 在 181 上实测可用 GPU，插件不兼容的警告不影响使用；此前“只能走 CPU”的判断有误）。提交仅写草稿。
+
 ## 2026-11-16 · BioEmu2 起点对照纳入稿件并收口
 
 - 正文/SI 更新为 v0.4：方法交代生成、选点与独立队列；结果、讨论和结论纳入新旧主评分及相同的 20/28 对一致数，SI Tables S11–S12 链接完整终点与样本表。
