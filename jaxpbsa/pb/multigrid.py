@@ -31,9 +31,9 @@ def _to_last(x, axis):
 def _prolong_axis(c: jnp.ndarray, axis: int) -> jnp.ndarray:
     """Linear interpolation along one axis: length m -> 2m−1."""
     c = _to_last(c, axis)
-    m = c.shape[-1]
-    out = jnp.zeros(c.shape[:-1] + (2 * m - 1,), c.dtype)
-    out = out.at[..., ::2].set(c).at[..., 1::2].set(0.5 * (c[..., :-1] + c[..., 1:]))
+    mid = 0.5 * (c[..., :-1] + c[..., 1:])
+    pairs = jnp.stack([c[..., :-1], mid], axis=-1).reshape(c.shape[:-1] + (2 * c.shape[-1] - 2,))
+    out = jnp.concatenate([pairs, c[..., -1:]], axis=-1)
     return jnp.moveaxis(out, -1, axis)
 
 
@@ -137,14 +137,53 @@ def _smooth(lv, u, b, sweeps):
     return u
 
 
-def v_cycle(levels, u, b, level=0, nu1=2, nu2=2, coarse_sweeps=50):
+def _interior(x):
+    return x[..., 1:-1, 1:-1, 1:-1]
+
+
+def build_dense_tail(levels, nu1=2, nu2=2, coarse_sweeps=50, max_n=1024):
+    """粗层尾部的稠密矩阵 (设计稿 docs/JAXPBSA_2_0_DESIGN_3_9_TO_4.md §2.7)。
+
+    `v_cycle` 进入第 k>=1 层时初值恒为 0, 之后全是线性运算, 所以第 k 层以下的尾部是
+    该层 RHS 内点 -> 修正内点的线性映射 (边界 RHS 不起作用, 输出边界恒为 0)。取最浅的
+    内点数 <= max_n 的层 k>=1, 把现有尾部批量作用到 n_k 个单位向量上得到矩阵各列。
+    与逐次光滑只差舍入 (求和次序不同), 不逐位相等。没有层满足时返回 None (保持逐次光滑)。
+
+    返回 (k, cols), cols[j] = T(e_j) 的内点, 形状 [n_k, n_k]。只支持无前导批维的层
+    (批处理走 vmap)。
+    """
+    for k in range(1, len(levels)):
+        shp = tuple(levels[k]["kbar2"].shape[-3:])
+        n = int(np.prod([s - 2 for s in shp]))
+        if n <= max_n:
+            break
+    else:
+        return None
+    dt = levels[k]["kbar2"].dtype
+    eye = jnp.eye(n, dtype=dt).reshape((n,) + tuple(s - 2 for s in shp))
+    units = jnp.pad(eye, [(0, 0), (1, 1), (1, 1), (1, 1)])
+    cols = jax.vmap(lambda e: v_cycle(levels, jnp.zeros_like(e), e, level=k, nu1=nu1, nu2=nu2,
+                                      coarse_sweeps=coarse_sweeps))(units)
+    return k, _interior(cols).reshape(n, n)
+
+
+def _apply_dense_tail(cols, b):
+    shp = b.shape[-3:]
+    # HIGHEST: Ampere 及以后 fp32 matmul 默认可能走 TF32 (误差约 1e-3)
+    e = jnp.matmul(_interior(b).reshape(-1), cols, precision=jax.lax.Precision.HIGHEST)
+    return jnp.pad(e.reshape(tuple(s - 2 for s in shp)), 1)
+
+
+def v_cycle(levels, u, b, level=0, nu1=2, nu2=2, coarse_sweeps=50, dense=None):
     lv = levels[level]
+    if dense is not None and level == dense[0]:
+        return _apply_dense_tail(dense[1], b)   # 第 k>=1 层初值恒为 0, 见 build_dense_tail
     if level == len(levels) - 1:
         return _smooth(lv, u, b, coarse_sweeps)
     u = _smooth(lv, u, b, nu1)
     r = (b - _apply(lv, u)) * lv["mask"]
     ec = v_cycle(levels, jnp.zeros_like(restrict(r)), restrict(r), level + 1,
-                 nu1, nu2, coarse_sweeps)
+                 nu1, nu2, coarse_sweeps, dense)
     u = u + prolong(ec) * lv["mask"]
     return _smooth(lv, u, b, nu2)
 
@@ -173,7 +212,8 @@ def mg_solve(levels, b, u0, tol=1e-5, max_cycles=30, nu1=2, nu2=2):
 
 
 def make_preconditioner(levels, cycles: int = 1, nu1: int = 2, nu2: int = 2,
-                        coarse_sweeps: int = 50):
+                        coarse_sweeps: int = 50, coarse: str = "sweeps",
+                        dense_max_n: int = 1024):
     """One (or `cycles`) V-cycle(s) as a CG preconditioner: r -> z ≈ A⁻¹r.
 
     **Why a preconditioner and not a solver.** Re-discretised MG diverges on this
@@ -201,12 +241,19 @@ def make_preconditioner(levels, cycles: int = 1, nu1: int = 2, nu2: int = 2,
     """
     if nu1 != nu2:
         raise ValueError("nu1 must equal nu2 or the preconditioner is not symmetric")
+    if coarse not in ("sweeps", "dense"):
+        raise ValueError(f'coarse 必须是 "sweeps" 或 "dense", 得到 {coarse!r}')
+    # 本函数默认仍是 "sweeps" (nonlinear.py、gauss_selfcorr.py 走这里); 线性 PCG 的默认 "dense"
+    # 由 SolveConfig / PBParams 传入 (2026-12-03 起)。
+    # coarse="dense": 粗层尾部预先算成矩阵 (每次求解一次, 在 PCG 循环外), 见 build_dense_tail
+    dense = (build_dense_tail(levels, nu1, nu2, coarse_sweeps, dense_max_n)
+             if coarse == "dense" else None)
 
     def precond(r):
         z = jnp.zeros_like(r)
         for _ in range(cycles):
             z = v_cycle(levels, z, r, nu1=nu1, nu2=nu2,
-                        coarse_sweeps=coarse_sweeps) * levels[0]["mask"]
+                        coarse_sweeps=coarse_sweeps, dense=dense) * levels[0]["mask"]
         return z
 
     return precond

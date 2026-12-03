@@ -46,11 +46,14 @@ def _eigenvalues(n: int, dtype) -> jnp.ndarray:
     return 4.0 * jnp.sin(jnp.pi * k / (2.0 * (n + 1))) ** 2
 
 
-def poisson_solve(f: jnp.ndarray, eps: float, h: float) -> jnp.ndarray:
-    """Solve (eps/h²)·L u = f on an interior block with homogeneous Dirichlet data.
+def constant_coefficient_solve(f: jnp.ndarray, eps: float, h: float,
+                               kbar2: float = 0.0) -> jnp.ndarray:
+    """Solve ``(eps/h²)·L u + kbar2·u = f`` with homogeneous Dirichlet data.
 
-    `f` has the shape of the *interior* nodes; the returned u has the same shape.
-    Exact to round-off -- no tolerance, no iteration count.
+    ``f`` has the shape of the interior nodes.  This generalises
+    :func:`poisson_solve` by a constant mass term and is used by the DST
+    preconditioner.  It is exact to round-off for the constant-coefficient
+    operator.
     """
     nx, ny, nz = f.shape[-3:]
     dt = f.dtype
@@ -58,10 +61,18 @@ def poisson_solve(f: jnp.ndarray, eps: float, h: float) -> jnp.ndarray:
     lam = (_eigenvalues(nx, dt)[:, None, None]
            + _eigenvalues(ny, dt)[None, :, None]
            + _eigenvalues(nz, dt)[None, None, :])
-    uh = fh / (lam * (eps / (h * h)))
+    uh = fh / (lam * (eps / (h * h)) + kbar2)
     u = dst1(dst1(dst1(uh, -3), -2), -1)
-    # DST-I applied twice is (2/(N+1))^-1 · identity per axis
     return u * (8.0 / ((nx + 1) * (ny + 1) * (nz + 1)))
+
+
+def poisson_solve(f: jnp.ndarray, eps: float, h: float) -> jnp.ndarray:
+    """Solve (eps/h²)·L u = f on an interior block with homogeneous Dirichlet data.
+
+    `f` has the shape of the *interior* nodes; the returned u has the same shape.
+    Exact to round-off -- no tolerance, no iteration count.
+    """
+    return constant_coefficient_solve(f, eps, h, 0.0)
 
 
 def solve_reference(

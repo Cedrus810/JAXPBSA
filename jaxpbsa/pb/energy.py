@@ -19,139 +19,15 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .. import ACCUM_DTYPE, dtype as _dtype
-from ..constants import KT_TO_KCAL, PROBE_RADIUS, debye_kappa2
-from .charges import assign_density, interpolate, source_term
+from .. import ACCUM_DTYPE
+from ..constants import PROBE_RADIUS
 from .grid import GridSpec, make_grid, recenter_com
-from .operator import (
-    apply_operator,
-    coulomb_boundary_values,
-    dh_boundary_values,
-    interior_mask,
-    jacobi_diagonal,
-    shell_indices,
-)
-from .dst import solve_reference
-from .multigrid import build_levels, make_preconditioner
-from .solver import pcg_solve
-from .surface import ball_offsets, build_maps
-from .gauss_selfcorr import load_table, self_correction
-from ..constants import BJERRUM_VAC
-
-#: NPB 的有界双曲函数转折点(kT/e)。|u| > U 时 sinh 按一阶延拓 sinh(U) + cosh(U)(u − U)(同 pyDelPhi 的
-#: bounded hyperbolic), 能量项与 Jacobian 取**与之严格对应**的原函数与导数 —— 泛函仍凸、C¹, 阻尼 Newton
-#: 全局收敛。硬截断(sinh 平掉)会让 F 不再是 E 的梯度: GCS 下离子区从 vdW 面紧外侧开始, 带电原子旁的
-#: LPB 初值有几十 kT/e, 实测硬截断下 Newton 发散。收敛解在离子区 |u| 远小于 U 时与精确 sinh 相同。
-NPB_U_CLIP = 30.0
-
-
-def _bsinh(u):
-    U = NPB_U_CLIP
-    a = jnp.clip(u, -U, U)
-    return jnp.sinh(a) + jnp.cosh(a) * (u - a)
-
-
-def _bcosh(u):  # d/du _bsinh
-    return jnp.cosh(jnp.clip(u, -NPB_U_CLIP, NPB_U_CLIP))
-
-
-def _bcosh_m1(u):  # ∫₀ᵘ _bsinh = cosh(a) − 1 + sinh(a)(u − a) + ½cosh(a)(u − a)²
-    a = jnp.clip(u, -NPB_U_CLIP, NPB_U_CLIP)
-    return jnp.cosh(a) - 1.0 + jnp.sinh(a) * (u - a) + 0.5 * jnp.cosh(a) * (u - a) ** 2
-
-
-def npb_newton(ex, ey, ez, kbar2, b, u_start, mask, h, *, tol, inner_tol, max_newton, max_iter,
-               use_mg, mg_min_n=7, mg_nu=2, mg_coarse_sweeps=50):
-    """非线性 PB  F(u) = −∇·(ε∇u) + κ̄² sinh u − b = 0  的阻尼 Newton(JCP 545 (2026) 114452 式 1)。
-
-    J(u) = −∇·ε∇ + diag(κ̄² cosh u): 就是把 κ̄² 换成 κ̄² cosh u 的 LPB 算子, 仍 SPD —— 内层直接用
-    现有 PCG(+MG)。u_start 的 shell 值即 Dirichlet 边界(Newton 步在边界上取 0)。NPB 是凸泛函
-    E(u) 的 Euler–Lagrange 方程(∇E = F), 线搜索是对 E 的 Armijo 回溯。收敛: ‖F·mask‖ ≤ tol·‖b·mask‖(fp64 外层, 见下), 线搜索失败即停。κ̄² ≡ 0 时 u_start 已是解, 0 步返回。
-    返回 (u, newton_iters, rel_residual, converged)。"""
-    dt = u_start.dtype
-    # 混合精度(同迭代精化): 外层 u / 残差 / 线搜索能量走 fp64, 内层 Jacobian PCG 仍 fp32。
-    # fp32 外层的残差底线实测 1–3e-4·‖b‖(GCS 离子区紧贴 vdW 面, 带电原子旁 u 几十 kT, κ̄² sinh u 与
-    # ∇·ε∇u 大数相消), 到不了 tol; fp32 能量在线搜索里也分辨不出下降。外层只多几次模板运算, 不进 PCG。
-    f64 = ACCUM_DTYPE
-    ex, ey, ez, kbar2, b = (a.astype(f64) for a in (ex, ey, ez, kbar2, b))
-    ion = kbar2 > 0
-    zk = jnp.zeros_like(kbar2)
-    bnorm = jnp.sqrt(jnp.sum((b * mask) ** 2))
-    nrm = lambda f: jnp.sqrt(jnp.sum(f * f))
-    ex32, ey32, ez32 = (a.astype(dt) for a in (ex, ey, ez))
-
-    def resid(u):
-        sh = jnp.where(ion, kbar2 * _bsinh(u), 0.0)
-        return (apply_operator(u, ex, ey, ez, zk, h) + sh - b) * mask
-
-    def energy(u):
-        # 离散凸泛函 E(u), ∇_内节点 E = resid(u)(A₀ 对称; 边界值作已知源): 线搜索用它, 不用 ‖F‖ ——
-        # 内层 PCG 不精确时 Newton 方向对 ‖F‖ 未必下降, 对 E 一定下降(J SPD)。
-        au = apply_operator(u, ex, ey, ez, zk, h)
-        ab = apply_operator(jnp.where(mask, 0.0, u), ex, ey, ez, zk, h)
-        ion_e = jnp.where(ion, kbar2 * _bcosh_m1(u), 0.0)
-        dens = jnp.where(mask, 0.5 * u * au + 0.5 * u * ab + ion_e - b * u, 0.0)
-        return jnp.sum(dens)
-
-    # 停: 到 tol、到步数上限、或线搜索失败(那一步不走)。**不看 ‖F‖ 降没降**: 离解远时(LPB 初值在离子区
-    # 进了 |u| > U 的延拓段)E 降而 ‖F‖ 升是正常的 —— Kirkwood h=0.5 实测第一步 E 1.59e12 → 1.38e12、
-    # ‖F‖ 反升, 按 ‖F‖ 判停滞会在第一步就停。
-    def cond(st):
-        _, _, fn, it, moved = st
-        return (fn > tol * bnorm) & (it < max_newton) & moved
-
-    def body(st):
-        u, f, fn, it, _ = st
-        keff = jnp.where(ion, kbar2 * _bcosh(u), 0.0).astype(dt)
-        pre = None
-        if use_mg:
-            pre = make_preconditioner(build_levels(ex32, ey32, ez32, keff, h, min_n=mg_min_n),
-                                      nu1=mg_nu, nu2=mg_nu, coarse_sweeps=mg_coarse_sweeps)
-        d, _, _, _ = pcg_solve(lambda v: apply_operator(v, ex32, ey32, ez32, keff, h),
-                                 (-f).astype(dt), jnp.zeros_like(u, dtype=dt),
-                                 jacobi_diagonal(ex32, ey32, ez32, keff, h), mask,
-                                 precond=pre, tol=inner_tol, max_iter=max_iter)
-        d = d.astype(f64)
-
-        e0 = energy(u)
-        slope = jnp.sum(f * d)  # ∇E·d < 0
-
-        def ls_cond(s):  # 试探点非有限(溢出)也减半, 不当作通过(NaN 比较恒假)
-            a, enew, j = s
-            return (~jnp.isfinite(enew) | (enew > e0 + 1e-4 * a * slope)) & (j < 30)
-
-        def ls_body(s):
-            a, _, j = s
-            a = a * 0.5
-            return a, energy(u + a * d), j + 1
-
-        a, enew, _ = jax.lax.while_loop(ls_cond, ls_body, (jnp.asarray(1.0, f64), energy(u + d), 0))
-        # 线搜索失败(或 d 不是下降方向)就不走, 并停。早先版本照走 a = 2⁻²⁰ 那一步, 且能量是 fp32 逐点算的
-        # —— 5090 上 4/27 个蛋白残差一步涨到 1e7–1e8·‖b‖。
-        good = (slope < 0) & jnp.isfinite(enew) & (enew <= e0 + 1e-4 * a * slope)
-        a = jnp.where(good, a, 0.0)
-        u_new = u + a * d
-        f_new = resid(u_new)
-        return u_new, f_new, nrm(f_new), it + 1, good
-
-    u0 = u_start.astype(f64)
-    f0 = resid(u0)
-    fn0 = nrm(f0)
-    u, _, fn, it, _ = jax.lax.while_loop(
-        cond, body, (u0, f0, fn0, jnp.asarray(0, jnp.int32), jnp.asarray(True)))
-    return u.astype(dt), it, (fn / bnorm).astype(dt), fn <= tol * bnorm
-
-
-def npb_ion_energy(u, kbar2, mask, h):
-    """JCP 545 (2026) 114452 式 13 的离子项(kcal/mol): (h³/4πl_B) Σ κ̄² [−(cosh u − 1) + ½ u sinh u],
-    只在溶剂侧 Ω_i^C(κ̄² > 0)求和; 两个边界面积分按原文丢掉。小 u 时两项 −u²/2 + u²/2 抵消 → 退回 LPB。"""
-    dens = jnp.where((kbar2 > 0) & mask, kbar2 * (-_bcosh_m1(u) + 0.5 * u * _bsinh(u)), 0.0)
-    return jnp.sum(dens, dtype=ACCUM_DTYPE) * (h ** 3) / (4.0 * jnp.pi * BJERRUM_VAC) * KT_TO_KCAL
-
-
-#: "auto" 模式下启用 MG 的节点数下限。实测交叉点在 0.9–2.1 M 之间(两张卡一致),
-#: 取 1.5 M 居中。低于它 MG 的粗层启动延迟压不住, 反而比 Jacobi 慢。
-MG_NODE_THRESHOLD = 1_500_000
+from .gauss_selfcorr import self_correction
+from .assemble import (MG_NODE_THRESHOLD, assemble_reference, assemble_solvent,  # noqa: F401
+                       make_statics, reference_config, solvent_config)
+from .nonlinear import NPB_U_CLIP, npb_ion_energy, npb_newton  # noqa: F401  (原定义已搬到 nonlinear.py)
+from .observables import reaction_energy_kcal
+from .single_state import solve_state
 
 
 @dataclass(frozen=True)
@@ -208,6 +84,14 @@ class PBParams:
     # 所以 min_n = 7 / 11 / 21 / 41 分别把终层定在最后四档。
     # **终层变大后 coarse_sweeps 必须重调** —— 「252 点上 4 次够用」不能外推。
     mg_min_n: int = 7
+    # 粗层尾部 (设计稿 docs/JAXPBSA_2_0_DESIGN_3_9_TO_4.md §2.7)。**2026-12-03 默认由逐次光滑
+    # 改为 "dense"** (用户 2026-12-03 原话: "可以 但是标一下"): 第 k>=1 层以下的尾部每次求解
+    # 预算成稠密矩阵。与 "sweeps" 是同一线性映射, 只差舍入 —— **结果不再与此前逐位相同**;
+    # 181 2080 Ti fp32 三体系迭代数相同、ΔG 相对差 <= 8e-8, PDE -1.8% / -4.6% / -29%
+    # (experiments/2026-12-03_jaxpbsa2_dense_coarse/)。要复现旧结果设 mg_coarse="sweeps"。
+    # 非线性 Newton 内部与 gauss_selfcorr 仍用逐次光滑。
+    mg_coarse: str = "dense"
+    mg_dense_max_n: int = 1024
     # 参考边界的原子分块大小。实测 S4/h=0.5: ab=1 12.9ms -> ab=128 3.1ms -> ab=256 2.4ms;
     # 中间量 S×ab, ab=128 时 113 MB。默认取 128 兼顾速度与显存。
     boundary_atom_block: int = 128
@@ -236,165 +120,35 @@ def make_frame_solver(
 
     grid/radii 的尺寸信息烘焙进闭包 → 同一 grid 只编译一次。
     """
-    r_max = float(np.max(np.asarray(radii)))
-    shell_xyz, shell_flat = shell_indices(grid)
-    center = jnp.asarray(
-        np.asarray(grid.origin) + 0.5 * (np.asarray(grid.shape) - 1) * grid.h
-    )
-    mask = interior_mask(grid)
-    raster_offsets = ball_offsets(r_max + grid.h, grid.h)
-    probe_offsets = ball_offsets(params.probe_radius, grid.h)
-    ion_offsets = ball_offsets(params.ion_radius, grid.h)
-    smooth_offsets = (
-        ball_offsets(params.swin, grid.h) if params.swin > 0 else ball_offsets(0.0, grid.h)
-    )
-    level_offsets = None
-    if params.surface == "fraction":
-        reach = params.probe_radius + 2 * grid.h
-        level_offsets = (ball_offsets(r_max + params.probe_radius + reach, grid.h),
-                         ball_offsets(reach, grid.h), reach)
-    gauss = None
-    gap = None
-    selfcorr_table = None
-    if params.surface == "gaussian_gap":
-        from .surface import gap_config
-        gap = gap_config(grid.h, r_max, params.gap_sigma, params.gauss_m, params.eps_gap,
-                         params.eps_vacuum, params.gcs_probe, params.gcs_sigma2, params.gcs_tau,
-                         params.gcs_normalize)
-    elif params.surface == "gaussian":
-        gauss = (ball_offsets(3.0 * params.gauss_sigma * r_max + grid.h, grid.h), params.gauss_sigma)
-        if params.gauss_selfcorr:
-            selfcorr_table = load_table(params.eps_in, params.eps_out)
-    elif params.surface not in ("binary", "fraction"):
-        raise ValueError('surface 必须是 "binary"/"fraction"/"gaussian"/"gaussian_gap", '
-                         f'得到 {params.surface!r}')
-    if params.nonlinear and params.temperature_K != 298.15:
-        # u 的单位是 298.15 K 的 kT/e(源项 BJERRUM_VAC、能量 KT_TO_KCAL 都固定在 298.15 K);
-        # 线性方程对此无感, sinh(u) 不行 —— 其他温度会静默给错数
-        raise ValueError("nonlinear=True 只支持 temperature_K=298.15, "
-                         f"得到 {params.temperature_K}")
-    kappa2_phys = debye_kappa2(
-        params.ionic_strength_M, params.eps_out, params.temperature_K
-    )
-    kappa = float(np.sqrt(kappa2_phys)) if kappa2_phys > 0 else 0.0
-    shape = grid.shape
-    if params.precond not in ("auto", "mg", "jacobi"):
-        raise ValueError(f'precond 必须是 "auto"/"mg"/"jacobi", 得到 {params.precond!r}')
-    use_mg = params.precond == "mg" or (
-        params.precond == "auto" and int(np.prod(shape)) >= MG_NODE_THRESHOLD)
-    dt = _dtype()
-    shell_xyz = shell_xyz.astype(dt)
-    center = center.astype(dt)
+    st = make_statics(grid, radii, params)
+    cfg_s = solvent_config(st, params)
+    cfg_r = reference_config(st, params)
+    shape, dt, mask = grid.shape, st.dt, st.mask
+    gap, selfcorr_table = st.gap, st.selfcorr_table
 
     def _frame_impl(coords: jnp.ndarray, q: jnp.ndarray, radii: jnp.ndarray,
                     u_prev: jnp.ndarray | None = None,
                     u_ref_given: jnp.ndarray | None = None):
         """-> (能量/诊断 dict, u_solvent, u_ref)。
 
-        u_prev: 上一帧**内部**势(warm start)。
-        u_ref_given: 直接给定参考势, 跳过参考求解 —— 供 C/R/L 复用
-        (u_ref_C = u_ref_R + u_ref_L, 见 make_triplet_solver)。
+        u_prev: 上一帧**内部**势(warm start); 壳层永远用本帧新算的 Dirichlet 值。
+        u_ref_given: 直接给定参考势, 跳过参考求解 —— 供 C/R/L 复用。
         """
-        b = source_term(assign_density(coords, q, grid), grid)
-
-        maps = build_maps(
-            coords, radii, grid, params.eps_in, params.eps_out,
-            params.probe_radius, params.ion_radius, kappa2_phys,
-            smooth_offsets=smooth_offsets,
-            raster_offsets=raster_offsets, probe_offsets=probe_offsets,
-            ion_offsets=ion_offsets, level_offsets=level_offsets, gauss=gauss, gap=gap,
-        )
-        q_net = q.sum()
-        # a 只在**有效原子**上取: 被屏蔽的原子会被挪到盒外(见 make_triplet_solver),
-        # 直接取 max 会被它们主导, DH 边界就错了。q==0 是屏蔽原子的标记。
-        dist = jnp.linalg.norm(coords - center, axis=1)
-        active = q != 0
-        a = jnp.max(jnp.where(active, dist, -jnp.inf)) + params.ion_radius
-        ub = dh_boundary_values(shell_xyz, center, q_net, params.eps_out, kappa, a)
-        # warm start: 内部取上一帧的解, 边界**永远用本帧新算的 Dirichlet 值** ——
-        # 构象变了 a(离子排除半径)就变, 沿用上一帧边界是错的。
-        u_start = jnp.zeros(shape, dt) if u_prev is None else (u_prev * mask)
-        u0 = u_start.reshape(-1).at[shell_flat].set(ub).reshape(shape)
-
-        def apply_solv(u):
-            return apply_operator(u, maps["eps_x"], maps["eps_y"], maps["eps_z"],
-                                  maps["kbar2"], grid.h)
-
-        diag_s = jacobi_diagonal(maps["eps_x"], maps["eps_y"], maps["eps_z"],
-                                 maps["kbar2"], grid.h)
-        pre = None
-        if use_mg:
-            levels = build_levels(maps["eps_x"], maps["eps_y"], maps["eps_z"],
-                                  maps["kbar2"], grid.h, min_n=params.mg_min_n)
-            pre = make_preconditioner(levels, nu1=params.mg_nu, nu2=params.mg_nu,
-                                      coarse_sweeps=params.mg_coarse_sweeps)
-        u_solv, it_s, rr_s, ok_s = pcg_solve(apply_solv, b, u0, diag_s, mask,
-                                             precond=pre, tol=params.tol,
-                                             max_iter=params.max_iter)
-        g_ion = None
-        if params.nonlinear:
-            # LPB 解作初值 -> Newton; 离子能量项只属于溶剂态(真空态无离子)
-            u_solv, n_newt, rr_s, ok_n = npb_newton(
-                maps["eps_x"], maps["eps_y"], maps["eps_z"], maps["kbar2"], b, u_solv, mask, grid.h,
-                tol=params.tol, inner_tol=params.newton_inner_tol, max_newton=params.newton_max_iter,
-                max_iter=params.max_iter, use_mg=use_mg, mg_min_n=params.mg_min_n,
-                mg_nu=params.mg_nu, mg_coarse_sweeps=params.mg_coarse_sweeps)
-            ok_s = ok_s & ok_n
-            it_s = it_s + 1000 * n_newt  # 诊断: 千位 = Newton 步数
-            g_ion = npb_ion_energy(u_solv, maps["kbar2"], mask, grid.h)
-
-        # 参考方程: 均匀 ε_in, κ̄² = 0, 解析库仑 Dirichlet 边界
-        eps_x = jnp.full((shape[0] - 1, shape[1], shape[2]), params.eps_in, dt)
-        eps_y = jnp.full((shape[0], shape[1] - 1, shape[2]), params.eps_in, dt)
-        eps_z = jnp.full((shape[0], shape[1], shape[2] - 1), params.eps_in, dt)
-        zero = jnp.zeros(shape, dt)
-
-        def apply_ref(u):
-            return apply_operator(u, eps_x, eps_y, eps_z, zero, grid.h)
-
+        prob_s, maps = assemble_solvent(coords, q, radii, st, params)
+        sol_s = solve_state(prob_s, grid, cfg_s, u_init=u_prev)
+        g_ion = (npb_ion_energy(sol_s.u, prob_s.kbar2, mask, grid.h)
+                 if params.nonlinear else None)
         if u_ref_given is not None:
-            # 参考势由调用方给出(C/R/L 复用), 省掉一次库仑边界 + 一次 DST
-            u_ref = u_ref_given
-            it_r, rr_r = jnp.asarray(0, jnp.int32), jnp.zeros((), dt)
-            ok_r = jnp.asarray(True)
-            return _finish(u_solv, u_ref, coords, q, radii, it_s, rr_s, ok_s, it_r, rr_r, ok_r, g_ion)
-        if gap is not None:
-            # 真空态: 溶质内同一 ε_in, 外面 ε_vac = 1 —— 变系数, MG-PCG; 边界是真空库仑
-            ev = (maps["eps_v_x"], maps["eps_v_y"], maps["eps_v_z"])
-            ubr = coulomb_boundary_values(shell_xyz, coords, q, params.eps_vacuum,
-                                          atom_block=params.boundary_atom_block)
-            u0r = jnp.zeros(shape, dt).reshape(-1).at[shell_flat].set(ubr).reshape(shape)
-            apply_v = lambda u: apply_operator(u, *ev, zero, grid.h)
-            pre_v = None
-            if use_mg:
-                pre_v = make_preconditioner(
-                    build_levels(*ev, zero, grid.h, min_n=params.mg_min_n),
-                    nu1=params.mg_nu, nu2=params.mg_nu, coarse_sweeps=params.mg_coarse_sweeps)
-            u_ref, it_r, rr_r, ok_r = pcg_solve(apply_v, b, u0r, jacobi_diagonal(*ev, zero, grid.h),
-                                                mask, precond=pre_v, tol=params.tol,
-                                                max_iter=params.max_iter)
-            return _finish(u_solv, u_ref, coords, q, radii, it_s, rr_s, ok_s, it_r, rr_r, ok_r, g_ion)
-        ubr = coulomb_boundary_values(shell_xyz, coords, q, params.eps_in,
-                                      atom_block=params.boundary_atom_block)
-        u0r = jnp.zeros(shape, dt).reshape(-1).at[shell_flat].set(ubr).reshape(shape)
-        if params.ref_solver == "dst":
-            # 常系数 Poisson -> DST 直解, 精确且零迭代 (dst.py 有实测依据)
-            u_ref = solve_reference(b, u0r, apply_ref, params.eps_in, grid.h)
-            it_r, rr_r = jnp.asarray(0, jnp.int32), jnp.zeros((), dt)
-            ok_r = jnp.asarray(True)
-        else:
-            diag_r = jacobi_diagonal(eps_x, eps_y, eps_z, zero, grid.h)
-            # 关键字传参: precond 是第 6 个位置参数, 位置传 tol 会静默错位
-            u_ref, it_r, rr_r, ok_r = pcg_solve(apply_ref, b, u0r, diag_r, mask,
-                                                tol=params.tol,
-                                                max_iter=params.max_iter)
-
-        return _finish(u_solv, u_ref, coords, q, radii, it_s, rr_s, ok_s, it_r, rr_r, ok_r, g_ion)
+            return _finish(sol_s.u, u_ref_given, coords, q, radii, sol_s.iters, sol_s.relres,
+                           sol_s.converged, jnp.asarray(0, jnp.int32), jnp.zeros((), dt),
+                           jnp.asarray(True), g_ion)
+        prob_r = assemble_reference(coords, q, prob_s.b, maps, st, params)
+        sol_r = solve_state(prob_r, grid, cfg_r)
+        return _finish(sol_s.u, sol_r.u, coords, q, radii, sol_s.iters, sol_s.relres,
+                       sol_s.converged, sol_r.iters, sol_r.relres, sol_r.converged, g_ion)
 
     def _finish(u_solv, u_ref, coords, q, radii, it_s, rr_s, ok_s, it_r, rr_r, ok_r, g_ion=None):
-        u_reac = interpolate(u_solv, coords, grid) - interpolate(u_ref, coords, grid)
-        # 归约走 fp64: u_reac 是两个自能量级势的差, 逐原子求和会放大抵消误差
-        g_raw = 0.5 * jnp.sum(q * u_reac, dtype=ACCUM_DTYPE) * KT_TO_KCAL
+        g_raw = reaction_energy_kcal(u_solv, u_ref, coords, q, grid)
         extra = {}
         if g_ion is not None:
             extra["g_pb_ion"] = g_ion
