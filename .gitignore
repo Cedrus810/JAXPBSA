@@ -77,3 +77,9 @@ experiments/2026-11-06_paper_closeout/**
 
 # mpl cache
 experiments/**/mpl-cache/
+
+# --- 2026-12-03: jaxpbsa2 work ---
+# APBS source tarball at repo root (fetched for reference, large)
+/apbs-*.tar.gz
+# raw benchmark logs under experiments (whitelist already excludes them, keep JSON records)
+experiments/**/*.log
