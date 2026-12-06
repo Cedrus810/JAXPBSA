@@ -2979,3 +2979,65 @@ D3（`docs/BRD4_GRID_DIAGNOSIS_PLAN_20261025.md` §8.3a）。21 副本 × q3 帧
 - 决定：保留 Chebyshev/DST 为新 API 与对照，不接入默认；**不继续实施算子依赖插值 MG**，因为前两个新候选均未超过现有 MG。
 - 限制：本轮只有 CPU 时间；CPU JAX 不提供 `peak_bytes_in_use`，`peak_bytes=null`，未测 GPU 时间或峰值显存。最大算例 MG/Chebyshev setup 65.86/20.77 s、首次求解 100.65/103.75 s，属冷编译成本，不与稳态混用。
 - 回归：preconditioners/multigrid/single_state/golden/standalone/PB 共 **50 passed**；收敛测试覆盖 Chebyshev 默认参数后，preconditioners **6 passed**。证据：`experiments/2026-12-03_jaxpbsa2_preconditioners/README.md`、`report.json`、`summary.json`。
+
+
+## 28. JAXPBSA 2.0 Phase 4.4：`srfm spl2` / `spl4`（2026-12-03，181 CPU）
+
+- 新增 APBS `srfm spl2`/`spl4`：主机端 `apbs/surface_spline.py` 逐行复现 `vpmg.c` `fillcoCoefSpline`/`fillcoCoefSpline4`（逐原子连乘、VPMGSMALL 跳过、盒外/零半径原子忽略、spl4 各数组幂次取法照搬），APBS 输入路径放开 `srfm spl2/spl4`（缺 `swin` 报错，`spl3` 仍未支持）；可微版本 `pb/surface_spline.py`（log 空间连乘，内核精确为 0），`make_force_solver(..., srfm=, swin=)` 接入坐标力。
+- APBS 3.4.1 对拍 8 例（ion/dipole/s4lig × spl2/spl4，dipole 另加 0.15 M）全部在容差内：面介电最大相对差 ≤ 4.99e-7（DX 精度），场差/峰值 ≤ 7.50e-7，APBS 势相对残差 ≤ 1.24e-6，能量差 ≤ 7.62e-3 kT（s4lig）；有盐可及度最大差 4.9e-8。逐例见 `experiments/2026-12-01_jaxpbsa2_apbs_compare/README.md` §12。
+- 可微表面与主机复现在舍入界内一致；ion/dipole × 表面 spl2/spl4 × 电荷 spl2/spl4 及有盐 dipole 的坐标力与 fp64 中心差分一致。spl4 表面差分步长按 δ 扫描取 1e-4（单项式基七次多项式求值噪声约 4e-10，被 1/δ 放大）。
+- 测试：`test_apbs_surface_spline` 9、`test_pb_surface_spline` 4、`test_pb_forces` 28（含新增 15）、`test_apbs_input` 新增 7；与 APBS/focus/golden 回归同批共 113 passed。
+- 尚未做：APBS `calcforce comps` 对拍（`Vpmg_qfForce`/`dbForce`/`ibForce`），另写细化计划。
+
+
+## 29. JAXPBSA 2.0 Phase 4.4：`calcforce` 与 APBS 力对拍（2026-12-04，181 CPU）
+
+- APBS `calcforce comps/total` 与 `PRINT elecForce`：`apbs/forces_ref.py` 照抄 `qfForceSpline2/4`、`Vpmg_dbForce`、`Vpmg_ibForce`（LPBE）与 `Vacc_splineAccGradAtomNorm/4`；`make_force_solver(components=True)` 把 JAX 坐标力拆为 qf/db/ib/bc（分别只经电荷图、面介电、κ̄²、壳层），`constants="apbs"` 供对拍；APBS 输入放开 mg-manual + chgm spl2/spl4 的 calcforce，`run_input` 按 APBS 公式输出逐原子/净力，`PRINT elecForce` 按块加减。
+- C1：同一电势上 APBS 公式与 JAX 分量，表面 spl2 舍入级一致（≤ 1.1e-11），表面 spl4 ≤ 4.4e-6（七次多项式单项式求值噪声，已量化）。
+- C2：APBS 3.4.1 16 例（ion/dipole/s4lig × 表面 spl2/spl4 × 电荷 spl2/spl4，dipole 另加 0.15 M）逐原子分量对拍：dipole/s4lig 各分量最大差/峰值 ≤ 2.4e-6（总力 ≤ 2.3e-6）；ion 力在零附近，绝对差 ≤ 9.2e-7 kT/Å。逐例见对拍 README §13。
+- s4lig 在 `bcfl zero` 下分子净力约 60 kT/Å，两边一致，是接地盒的像电荷作用，不是代码问题。
+- 测试：`test_pb_force_components` 7、`test_apbs_input` 新增 3、`test_apbs_energy_outputs` 改 1；同批 forces/compare/energy 共 91 passed。
+
+
+## 30. JAXPBSA 2.0 Phase 4.4：`npbe` 与一般离子组成（2026-12-04，181 CPU）
+
+- APBS `npbe` 与一般离子组成：新模块 `pb/nonlinear_ions.py`（离子项 f(u)=Σ_j(−s_j q_j)e^{−q_j u}，s_j=c_j/2I，|q u|>30 一阶延拓保持凸；Newton 结构同现有 1:1，另加“全步残差减半即接受”）；能量按 APBS `Vpmg_energy`（有盐 qf − diel − qm，零盐 ½qf）；APBS 输入放开 mg-manual 的 `npbe`（mg-auto、calcforce、calcenergy comps 仍列出）；现有 `nonlinear.py` 未改。
+- APBS 3.4.1 对拍 8 例（dipole × mol/spl2 × 1:1/2:1、单离子电荷×3 × 1:1/2:1、s4lig 1:1、dipole 零盐）：场差/峰值 ≤ 4.2e-7，APBS 势在本方非线性算子下相对残差 ≤ 7.7e-7，有盐总能差 ≤ 3.5e-10 kT，qm 差 ≤ 5.2e-8 kT；离子区 max|q u| ≤ 6.7（未触发延拓/截断）。逐例见对拍 README §14。
+- 修复：能量 Armijo 在近收敛时被舍入支配导致停滞（ion×3 1:1 停在 1.66e-10·‖b‖）；改为全步残差减半即接受，4 步收敛到 3.2e-13。现有 1:1 `npb_newton` 有同样的线搜索设计，未改。
+- 测试：`test_pb_nonlinear_ions` 9（1:1 与现有 Newton 差 2.6e-19、2:1 非奇函数、弱场线性极限、延拓诊断、能量分量）、`test_apbs_input` 改 1 增 1；两文件共 55 passed。
+
+
+## 31. JAXPBSA 2.0 Phase 4.4：派生场与可及度图（2026-12-04，181 CPU）
+
+- APBS `write lap/edens/ndens/qdens/smol/sspl/vdw/ivdw`：新模块 `apbs/derived.py` 照 `Vpmg_fillArray`、`Vgrid_curvature/gradient`、`Vacc_vdwAcc/ivdwAcc/molAcc/splineAccAtom`；按源码，`lap` = (u_xx+u_yy+u_zz)/3，`edens` = ε·|∇u|²（ε 由 molAcc 给出，附录 §4 写的 −∇·ε∇φ 与源码不符），`ndens/qdens` 只在 ivdw 可及节点、lpbe 用二阶展开、npbe 用指数（M）；mg-manual 放开（mg-dummy 不能写需要电势的四种，mg-auto 未放开）。
+- APBS 3.4.1 对拍 5 例（dipole lpbe 零盐 / lpbe 0.15 M / npbe 0.15 M，s4lig lpbe / npbe 0.15 M）：smol/vdw/ivdw 逐点相同；sspl ≤ 5.0e-8；lap/edens/ndens/qdens 最大差/峰值 ≤ 9.1e-7；固定电势检验 ≤ 7.3e-7。逐例见对拍 README §15。
+- 测试：`test_apbs_derived` 6（含 vdw/ivdw 严格小于、腰部凹区 molAcc）、`test_apbs_input` 新增 2；与 `test_apbs_energy_outputs` 同批 66 passed。
+
+
+## 32. JAXPBSA 2.0 Phase 4.4：APOLAR 与 `read parm flat`（2026-12-04，181 CPU）
+
+- APBS `APOLAR` 与 `read parm flat`：新模块 `apbs/apolar.py`（SASA、SAV、WCA 照 `vacc.c`/`routines.c initAPOL/energyAPOL`，Vclist 自动区域、浮点累加取点、WCA 窗口的 int 截断均照搬）与 `formats/vparam.py`（flat 参数文件，按名字覆盖 PQR 的 q/R/ε，ELEC 同样生效）；`PRINT apolEnergy`；APOLAR `calcforce` 与 `PRINT apolForce` 未做（E3）。
+- APBS 3.4.1 对拍 6 例（ion/dipole/s4lig 的 γ·SASA + p·SAV，s4lig 两种网格；ALA 片段 + parm94 的 WCA，两种网格）：逐原子 SASA ≤ 8.0e-12 Å²，逐原子 WCA ≤ 6.5e-13 kJ/mol，总非极性能差 ≤ 3.5e-11 kJ/mol（APBS 12 位打印精度）；SAV 与 `%g` 打印一致。逐例见对拍 README §16。
+- 测试：`test_apbs_apolar` 9（单球 SASA、双球遮挡、SAV 收敛、Vclist 区域、WCA int 截断窗口、参数文件查找规则与覆盖、缺参数报错）；与 APBS 其余测试同批 83 passed。
+
+- APOLAR 力（2026-12-04 补）：APOLAR 力（`calcforce total/comps`、`PRINT apolForce`）：`apolar.apolar_forces` 照 `forceAPOL`——sasa = 原子**自身** SASA 的 dpos 中心差分（`Vacc_atomdSASA`，邻居 SASA 变化不计）、sav = 可及 SAS 点位移和的解析式（`Vacc_atomdSAV`）、wca = WCA 力积分（`Vacc_wcaForceAtom`）；三项都是 APBS 存的**未乘 γ/p 的原始量**，comps 打印的 tot = −(γ·sasa + p·sav + bconc·wca)（wca 已含 ρ 又乘 bconc），`PRINT apolForce` 的 tot = 三项直接相加——这些是 APBS 源码的口径，照搬并标注。 APBS 对拍（ALA 片段，三项均非零）逐原子 sasa/sav/wca/tot 相对峰值 ≤ 1.2e-13。测试 `test_apbs_apolar` 11，APBS 相关回归 74 passed。
+
+
+## 33. JAXPBSA 2.0 收尾 A.2：RTX 5090 GPU 证据（2026-12-04，fulda）
+
+证据：`experiments/2026-12-04_jaxpbsa2_gpu_5090/README.md`。
+- **Phase 1 GPU fp32 前后对照**：GPU fp32 运行间不逐位重复（同一重构前代码两次 ΔG 差 2.84e-4 kcal/mol）；重构后（sweeps）与重构前在这一差异之内（一对四项逐位相同），dense 默认与 sweeps 差 8e-6；迭代 [9, 9, 8] 全相同。GPU 与 CPU fp32 的 ΔG 差 3.0e-3（相对 3.6e-6）。
+- **5090 分阶段 profiling**：S4 复合物 MG 整帧 10.29 ms（PDE 7.56 ms, 63%；2080 Ti 为 48.53 ms），S4 配体 h 0.25 整帧 18.01 ms（PDE 42%，构图 35%），单离子 1.54 ms。
+- **4.3 预条件器 GPU 基准**：19 例 × 4 方法 0 失败；相对 MG 几何平均 Jacobi 0.252×、Chebyshev 0.612×、DST 0.508×，MG 在各组都最快（S4 复合物 MG 11.0 ms vs Chebyshev 14.2 ms，CPU 上的 Chebyshev 小幅领先在 GPU 上不成立）；S4 复合物峰值显存 366–508 MiB。
+- 结论：重构等价性在 GPU 上成立；没有新预条件器胜过 MG；是否做 CUDA 算子（剩余热点：复合物 PDE、配体构图）交用户。
+
+## 34. JAXPBSA 3.0 GPU 基准（2026-12-05，fulda RTX 5090）
+
+证据：`experiments/2026-12-05_jaxpbsa3_gpu/README.md`。模型 spl4 + spl4（w = 0.03 nm），ε_in = 1，0.15 M 线性盐，溶剂态 sdh、参考态库仑边界；MG 预条件；fp64 tol 1e-6，fp32 tol 1e-5。
+- S4 复合物（1835 原子，161×161×193）：energy+forces fp64 168 ms / fp32 25.5 ms，HVP 289 / 50.9 ms，峰值显存 5.24 / 2.07 GB。S4 配体（97³）：14.8 / 4.0 ms；dipole（33³）：3.9 / 1.8 ms。参考态用 DST 直接解（同日改，求解 21 → 4 ms，2080 Ti 剖析）。181 CPU fp64 S4 配体 1.35 s（PCG 参考态）。
+- 批量（fp32）：S4 配体 B = 8 每样本 3.3 ms（单个 4.0–4.1 ms）、约 0.19 GB/样本；S4 复合物每样本约 26.5 ms（批量不提速）、约 1.25 GB/样本。
+- **更正**：同日较早的数字（复合物 fp32 137 ms 等）是 Jacobi PCG。原因是 2.0 `SolveConfig` 默认 `use_mg=False`，3.0 `Engine` 起初没有开 MG；剖析显示求解占 92%。现在 `Engine` 默认开 MG，同口径快 5 倍。
+- fp32 对 fp64：能量 ≤ 1.1e-6，力 / max|F| ≤ 4.1e-5（复合物绝对 0.047 kJ/mol/nm），远小于 h = 0.05 nm 的 egg-box 伪力（单离子约 270 kJ/mol/nm）→ Mixed 精度不做。
+- 修复：fp32 路径被 fp64 常量提升；复合物反向求导 OOM（库仑边界分块加 checkpoint，取值逐位不变）；非有限输入改为入口显式检查。
+- 与 2.0 单帧 10.3 ms（§33，能量）口径不同（力、spl4 表面、库仑参考边界与盒外场能），不能直接比较。剩余耗时（2080 Ti）：两次求解约 52 ms，参考态库仑边界及其梯度约 57 ms。
+- **2026-12-06 更新**：参考态库仑边界改用闭式导数（`functional/coulomb_fast.py`，fp64 相对差 ≤ 8.4e-16）。5090 重测：S4 复合物 energy+forces fp64 168 → 114.5 ms，fp32 25.5 → 19.3 ms；HVP 289 → 245 / 50.9 → 42.4 ms。S4 配体 14.8 → 12.4 / 4.0 → 3.8 ms。峰值显存不变，fp32 误差不变。证据 `experiments/2026-12-06_jaxpbsa3_tails/README.md` §4。
