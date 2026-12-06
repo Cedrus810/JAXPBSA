@@ -9,6 +9,11 @@
 3. `docs/superpowers/plans/2026-12-01-jaxpbsa-2-0.md`：总施工计划（Phase 1–4）
 4. `docs/superpowers/plans/2026-12-02-jaxpbsa-2-0-srfm-mol.md`、`2026-12-02-jaxpbsa-2-0-salt.md`：3.2、3.4 细化计划
 5. `docs/superpowers/plans/2026-12-02-jaxpbsa-2-0-phase3-rest.md`：后续施工计划（3.6 起）
+5b. `docs/superpowers/plans/2026-12-03-jaxpbsa-2-0-srfm-spline.md`：4.4 `srfm spl2/spl4` 细化计划（已完成）
+5c. `docs/superpowers/plans/2026-12-03-jaxpbsa-2-0-calcforce.md`：4.4 `calcforce` 对拍细化计划（2026-12-04 已完成）
+5d. `docs/superpowers/plans/2026-12-04-jaxpbsa-2-0-npbe.md`：4.4 `npbe` 细化计划（2026-12-04 已完成）
+5e. `docs/superpowers/plans/2026-12-04-jaxpbsa-2-0-derived-fields.md`：4.4 派生场细化计划（2026-12-04 已完成）
+5f. `docs/superpowers/plans/2026-12-04-jaxpbsa-2-0-apolar.md`：4.4 APOLAR 细化计划（E1–E3 完成）
 5a. `docs/JAXPBSA_2_0_DESIGN_3_9_TO_4.md`：3.9 批处理、3.10 profiling/CUDA、Phase 4 的设计与实施记录；**§2.5 是网格转移原语经两轮审查后的决定与数值契约，§3 是 Phase 4.1 固定离散场伴随**
 6. `experiments/2026-12-01_jaxpbsa2_phase1/ledger.md`：逐任务进度、全部 Ruling 与误操作记录
 7. `experiments/2026-12-01_jaxpbsa2_phase1/README.md`：Phase 1 证据
@@ -39,8 +44,19 @@
 | Phase 4.1 固定离散场伴随 | ✅ | 新增 `solve_state_diff`：`custom_linear_solve` 包装线性 PCG，支持 b/ε/κ̄²/壳层值隐式梯度；前向与 `solve_state` 迭代数一致；12 个梯度/诊断测试通过，联合回归 41 passed | `tests/test_pb_differentiable.py`、设计稿 §3 |
 | Phase 4.2 坐标导数（原子力） | ✅（含 2026-12-03 验收修复：拒绝 `gauss_selfcorr=True`） | 新增 `pb/forces.py`：gaussian + spl2/spl4，两态能量坐标梯度；支持 zero/dh_netcharge/mdh/sdh 边界。12 个力测试通过；联合回归 67 passed。binary/fraction/gaussian_gap 明确拒绝；平移诊断净力比约 1e-14 | `experiments/2026-12-03_jaxpbsa2_forces/README.md`、设计稿 §4 |
 | Phase 4.3 可替换预条件器 | ✅ CPU 部分；GPU/峰值显存待测 | 19 个冻结问题 × Jacobi/MG/Chebyshev/DST 全部收敛（0/19 失败）。MG 迭代 7–15、相对 Jacobi 稳态几何平均 3.71×；Chebyshev 迭代更少但相对 MG 0.763×，DST 相对 MG 0.130×。保留新 API，不改默认；算子依赖插值 MG 不实施 | `experiments/2026-12-03_jaxpbsa2_preconditioners/README.md`、设计稿 §5 |
+| 4.4 `srfm spl2` / `spl4` | ✅ | 主机端逐行复现 APBS `fillcoCoefSpline/4`，APBS 输入放开；8 例对拍面 ≤ 4.99e-7、场 ≤ 7.5e-7、残差 ≤ 1.24e-6；可微版本接入 `make_force_solver(srfm=)`，力与中心差分一致 | 对拍 README §12、RESULTS §28 |
+| 4.4 `calcforce comps/total` | ✅ | `apbs/forces_ref.py`（APBS qf/db/ib 公式）、`make_force_solver(components=True, constants="apbs")`；APBS 16 例逐原子分量相对峰值 ≤ 2.4e-6，ion 绝对差 ≤ 9.2e-7 kT/Å；输入路径 mg-manual + chgm spl2/spl4 放开 | 对拍 README §13、RESULTS §29 |
+| 4.4 `npbe` 与一般离子组成 | ✅ | `pb/nonlinear_ions.py`；能量按 APBS `Vpmg_energy`；APBS 8 例场 ≤ 4.2e-7、残差 ≤ 7.7e-7、有盐总能差 ≤ 3.5e-10 kT；Newton 近收敛停滞已修（全步残差减半即接受） | 对拍 README §14、RESULTS §30 |
+| 4.4 派生场与可及度图 | ✅ | `apbs/derived.py`：lap/edens/ndens/qdens/smol/sspl/vdw/ivdw；APBS 5 例 0/1 图逐点相同、派生场 ≤ 9.1e-7 | 对拍 README §15、RESULTS §31 |
+| 4.4 APOLAR（能量、力）与 `read parm flat` | ✅ | `apbs/apolar.py`、`formats/vparam.py`；APBS 6 例逐原子 SASA/WCA 与总非极性能在 12 位打印精度内；力 1 例逐原子 ≤ 1.2e-13 | 对拍 README §16、RESULTS §32 |
 
 最近的测试记录（逐次见 ledger）：
+- 2026-12-04 APOLAR 力：`test_apbs_apolar` 11 + APBS input/energy/compare 共 74 passed。
+- 2026-12-04 4.4 APOLAR：`test_apbs_apolar`（9）与 APBS input/energy/derived/compare、formats 同批 83 passed。
+- 2026-12-04 4.4 派生场：`test_apbs_derived`（6）+ `test_apbs_input` + `test_apbs_energy_outputs` 共 66 passed。
+- 2026-12-04 4.4 npbe：`test_pb_nonlinear_ions`（9）+ `test_apbs_input` 共 55 passed（一次运行被中止 exit 137，重跑通过）。
+- 2026-12-04 4.4 calcforce：force_components 7、apbs_input（新增 3）、pb_forces、apbs_compare、apbs_energy_outputs 同批 91 passed（改 1 个旧的“elecForce 未支持”测试为“未设 calcforce 仍列出”）。
+- 2026-12-03 4.4 srfm spl2/spl4：surface_spline（APBS 9 + 可微 4）、forces 28、APBS input/compare/energy/surface_mol、focus、golden 同批共 113 passed（首轮 3 个 spl4 表面差分失败，δ 扫描确认是步长过小，改 δ=1e-4 后通过）。
 - 2026-12-03 验收：forces/differentiable/preconditioners/multigrid/single_state/golden/batch 共 58 passed；修复后 `test_pb_forces` 13 passed，默认 `PBParams(surface="gaussian")` 调 `solve_forces` 报 ValueError。
 - 2026-12-03 Phase 4.3：`test_pb_preconditioners`、`test_pb_multigrid`、`test_pb_single_state`、`test_pb_golden`、`test_pb_standalone`、`test_pb` 共 50 passed；收敛测试改为覆盖 Chebyshev 默认参数后，`test_pb_preconditioners` 6 passed。19 个冻结问题基准 76 行全部收敛。
 - 2026-12-03 Phase 4.2：`test_pb_forces` 12 passed；联合 `test_pb_charges_bspline`、`test_pb_differentiable`、`test_pb_single_state`、`test_pb_golden`、`test_pb_standalone`、`test_pb` 共 67 passed。
@@ -111,6 +127,14 @@
 | 2026-12-03 | "jixu" | 完成 Phase 4.2 坐标导数：gaussian + spl2/spl4 两态力、边界导数与平移诊断 |
 | 2026-12-03 | "跑的怎么样 让我们继续" | 完成 Phase 4.3 CPU 基准与文档收口；MG 保持默认，Chebyshev/DST 保留新 API，算子依赖插值 MG 不实施 |
 | 2026-12-03 | "你看我给代码大补了一波 ... 你验收 一下？" → "你先修问题" | 验收 3.10 稠密粗层、4.1–4.3：七个测试文件 58 passed；修力路径误加自项修正（拒绝 `gauss_selfcorr=True`） |
+| 2026-12-03 | "你先修问题" → "好了我给提交了" | 19 份草稿已由用户提交；开 4.4 `srfm spl2/spl4`（写细化计划后直接执行） |
+| 2026-12-03/04 | "你写好计划我就下班" → "好的我们继续" | 写 calcforce 细化计划；次日执行 C1、C2 |
+| 2026-12-04 | "可以 继续往下做" → "好了我们继续" | 写 npbe 细化计划并执行 D1、D2 |
+| 2026-12-04 | "可以   开干" | 写派生场细化计划并执行 |
+| 2026-12-04 | "好的 然后 你继续 往下干" | 写 APOLAR 细化计划，执行 E1（SASA/SAV）、E2（parm flat + WCA） |
+| 2026-12-04 | "可以 写吧你整个2.0还差什么" | 做 APOLAR 力（E3）；在 §7 列出 2.0 剩余项 |
+| 2026-12-04 | "开始  fulda 给你玩收尾" | fulda 5090 跑 A.2：S4 GPU 前后对照、profiling、预条件器 GPU 基准（16.5 分钟） |
+| 2026-12-04 | "暂时不做可以挂起来 然后你就可以 定了" | A.1 原生 CUDA 挂起；2.0 状态定为纯 JAX 实现 |
 
 ## 4. 未核实 / 未解释
 
@@ -156,10 +180,54 @@
 18. `.commit_drafts/2026-12-03_phase4_3_preconditioners.md`（可替换预条件器与冻结问题基准）
 19. `.commit_drafts/2026-12-03_phase4_2_selfcorr_fix.md`（验收修复：力路径拒绝 gauss_selfcorr）
 
+**用户 2026-12-03 已提交 1–19。** 新草稿：
+
+20. `.commit_drafts/2026-12-03_phase4_4_srfm_spline.md`（`srfm spl2/spl4`）
+21. `.commit_drafts/2026-12-04_phase4_4_calcforce.md`（`calcforce` 与力对拍）
+22. `.commit_drafts/2026-12-04_phase4_4_npbe.md`（`npbe` 与一般离子组成）
+23. `.commit_drafts/2026-12-04_phase4_4_derived_fields.md`（派生场与可及度图）
+24. `.commit_drafts/2026-12-04_phase4_4_apolar.md`（APOLAR 能量、力与 read parm flat）
+25. `.commit_drafts/2026-12-04_gpu_5090_evidence.md`（5090 GPU 证据）
+
 多份草稿都列了 STATE、ledger、CHANGELOG、RESULTS：按顺序执行时，这些共享文档的当前内容会进第一份包含它们的 commit，后面的 commit 只带各自的新文件。
 
 本文件、后续施工计划和 `CLAUDE.md` 的登记另由 `.commit_drafts/2026-12-02_phase3_docs.md` 补上。
 
-## 7. 下一步
+## 7. 下一步与 2.0 剩余项（2026-12-04 盘点）
+
+对照设计稿四阶段完成条件、附录 §1–§8、设计稿 3_9_TO_4 §6。
+
+**已完成**：Phase 1–2；3.1–3.9；3.10（profiling、两项 CUDA 候选用纯 JAX 解决）；4.1–4.3（4.3 只有 CPU）；4.4 的 `srfm spl2/spl4`、`calcforce`、`npbe`、派生场与可及度图、APOLAR（能量与力）、`read parm flat`。
+
+**剩余（按与设计稿完成条件的关系分组）**
+
+A. 设计稿明写、尚未满足的完成条件
+1. **原生 CUDA 算子**：设计稿阶段 3 完成条件要求“记录纯 JAX 与启用 CUDA 的端到端差异”。两项候选（延拓、粗层尾部）已用纯 JAX 改写解决或经用户决定不做，仓库内没有任何 CUDA kernel。5090 profiling（RESULTS §33）：S4 复合物整帧 10.29 ms，其中 MG-PCG 7.56 ms；配体紧盒整帧 18.01 ms，其中构图 4.52 ms。**2026-12-04 挂起**（用户 2026-12-04 原话："暂时不做可以挂起来 然后你就可以 定了"）：暂不做原生 CUDA；纯 JAX 为现行实现，阶段 3 的 CUDA 完成条件随之挂起。
+2. ~~GPU 上的数值与性能证据~~ **2026-12-04 fulda 5090 完成大部分**（RESULTS §33）：Phase 1 GPU fp32 前后对照成立（差异 ≤ GPU 运行间差异 2.8e-4 kcal/mol）；4.3 预条件器 GPU 时间与峰值显存已测。**仍未做**：3.9 批处理（vmap）的 GPU 峰值显存与默认 chunk。
+3. **阶段 4 “新算法有可复现收益”**：GPU 上同样没有新预条件器胜过 MG（Chebyshev 0.612×、DST 0.508×）——结论定为“没有新算法胜出，MG 保持默认”。
+
+B. APBS 兼容范围内已列为未支持的组合（附录 §8 批次 2–3）
+4. `mg-auto` 配：`chgm spl2`（分区体积能）、`calcenergy comps`、`calcforce`、`npbe`（分区 qm 与 extQmEnergy）、派生场写出。
+5. `npbe` 配 `calcforce`（ib 力非线性分支）、`calcenergy comps`。
+6. `calcforce` 配 `chgm spl0`（`qfForceSpline1`）。
+7. 温度 ≠ 298.15 K（源项、κ、边界、能量单位需同时贯通）；三轴不等间距（用户 2026-12-02 挂起）。
+8. `srfm spl3`；`bcfl mem` 与膜参数；`lrpbe/nrpbe`（快照 MG 拒绝）、`smpbe`（快照禁用）——后两类按附录只做识别与诊断。
+
+C. 附录批次 4 与其余输入输出
+9. `mg-para`（串行模拟分区、`pdime/ofrac`、分区能量与力汇总）。
+10. YAML/JSON 输入（先确认快照哪些 schema 可执行）。
+11. 输入格式：`READ mol pdb`（配参数文件）、`READ parm xml`、`usemap kappa`、DX `gz/dxbin`；输出格式 `uhbd/avs/flat`（目前只写 ASCII DX，atompot 为 flat）。
+12. 其他求解家族（FE、BEM/TABI、Geoflow、PB-AM/SAM）：附录定为“只做外部运行器接口，有用例再议”。
+13. 工具（附录 §7）：psize/inputgen、dxmath、mergedx 等，按需。
+
+D. 已知的小缺口与风险
+14. 零半径原子未覆盖；`gcent mol` 只按坐标范围中点实现（STATE §4）。
+15. 现有 1:1 `npb_newton` 与新 Newton 同样的能量线搜索停滞风险（npbe 实测发现，现有函数按“现有的不动”未改）。
+16. 提交：commit 草稿 20–24 未执行。
+
+**下一步**：A.2 已在 fulda 完成（用户 2026-12-04 原话："开始  fulda 给你玩收尾"），A.3 定论为 MG 保持默认。A.1（原生 CUDA）2026-12-04 挂起。2.0 当前定为：纯 JAX 实现 + APBS 兼容范围见 §1/§7B–C 已列；剩余为 3.9 GPU 批处理显存（可选）与按用例的兼容项。
+
+（以下为 4.4 之前的记录）
+
 
 Phase 4.3 的 CPU 部分已完成：现有 MG 明显优于新候选，默认路径不变；Chebyshev/DST 保留为新 API，算子依赖插值 MG 不实施。GPU 时间与峰值显存尚未测量，如用户需要再单独安排。下一步可进入 Phase 4.4 中不依赖 GPU 的功能（派生场、`npbe`、`srfm spl2`），或先补 4.3 GPU 基准。APBS `calcforce comps` 对拍等待 4.4 的 `srfm spl2/spl4`。表面 ion dilation 保留为后续性能候选。4090/5090 正式计时前先给计划表，等用户说“跑”。

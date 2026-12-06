@@ -147,6 +147,8 @@ def solve_potential_batch(coords_list, q_list, radii_list, h, params, *, padding
 - 第 1 层以下粗层尾部作为单个 jit 函数实测 0.626 ms，占 V-cycle 26.3%；PDE 的 222 个 fusion 中，粗层 `_smooth` 占 128 个，仅最粗层 6×6×7 就占 98 个。**下一项 CUDA 算子改为粗层 V-cycle 尾部合成一个 kernel**，细层保持纯 JAX。
 - 配体构图 27.07 ms：ion dilation 13.23 ms、probe dilation/erosion 5.64/5.72 ms、harmonic smooth 3.75 ms、栅格化 0.22 ms。HLO 中 `dilate` 仅 2 个 fusion，静态偏移链已被 XLA 融合；本轮不把表面 dilation 列为第一项，后续若做需先验证共享内存分块能否降低其 2109 偏移的访存成本。
 
+> **2026-12-04 状态：原生 CUDA 算子整体挂起**（用户 2026-12-04 原话："暂时不做可以挂起来 然后你就可以 定了"）。依据：5090 上 S4 复合物整帧 10.29 ms（MG-PCG 7.56 ms）、配体紧盒 18.01 ms（构图 4.52 ms），RESULTS §33。下列 §2.4–§2.7 的 FFI 契约保留为恢复时的起点。
+
 ### 2.7 第二项：粗层 V-cycle 尾部——范围与数值契约（2026-12-03）
 
 用户 2026-12-03 原话："好了我们继续"。按 §2.5 (1b) 的先例，先做纯 JAX 门控，再决定是否写 CUDA。
@@ -245,6 +247,7 @@ dE/dx_i =（a）插值权重对 x_i 的导数 +（b）电荷分配 ρ(x) +（c�
 - 光滑模型上与 fp64 有限差分一致（δ 扫描同 3.3），算例 ion、dipole、S4 配体。
 - 平移不变性诊断：孤立分子的合力在连续极限下为 0；网格会打破平移不变性，只记录 |ΣF| / max|F_i| 随 h 的变化，不设门槛。
 - 与 APBS `calcforce comps` 对拍：在 4.4 的 `srfm spl2` 完成之后进行；在此之前只与有限差分比。
+- **2026-12-04 完成**：见 RESULTS §29、对拍 README §13（计划 `docs/superpowers/plans/2026-12-03-jaxpbsa-2-0-calcforce.md`）。16 例逐原子 qf/db/ib 在 1e-5 口径内；表面 spl4 的公式层差异来自七次多项式求值噪声。
 
 **实施与验证（2026-12-03）**：
 - `tests/test_pb_forces.py` 12 passed：ion/dipole × spl2/spl4、`dh_netcharge`/`mdh`/`sdh` 边界、S4 配体 4 个坐标分量、非光滑表面/非线性/spl0 拒绝路径。代表最大绝对差：ion spl2 3.1e-7、ion spl4 1.2e-8、dipole spl2 2.3e-7、dipole spl4 2.4e-8、S4 配体 1.4e-9 kcal/mol/Å。
@@ -296,11 +299,11 @@ dE/dx_i =（a）插值权重对 x_i 的导数 +（b）电荷分配 ρ(x) +（c�
 | 功能 | 设计要点 | 依赖 / 需读源码 | 需要用户决定 |
 |---|---|---|---|
 | 三轴不等间距 | **挂起，暂不做**（用户 2026-12-02 原话："先挂起来  暂时不做"）。原因：`GridSpec.h` 是标量，被 charges / operator / multigrid / dst / surface 广泛使用，做的话要改核心或复制一套 | — | 已决定：挂起 |
-| 一般离子组成与 `npbe` | 非线性项 Σ cᵢqᵢ e^(−qᵢu)（含可及度），能量含 qm、diel 两项（`Vpmg_energy`）；新写 Newton，不动现有 1:1 sinh 实现 | `vpmg.c` `Vpmg_qmEnergy`、`Vpmg_dielEnergy`、PMG 非线性项 | 否 |
-| 派生场 `lap/edens/ndens/qdens` | 由 u、ε 面、κ 与离子参数直接算 | `Vpmg_fillArray` 的 VDT_* 分支 | 否 |
-| `calcforce total/comps` | 见 Phase 4.2；需要 `srfm spl2/spl4` | `Vpmg_qfForce`、`Vpmg_dbForce`、`Vpmg_ibForce`、`Vacc_splineAcc*` | 否 |
-| `srfm spl2/spl4` | 复现 `Vacc_splineAcc` 的三次 / 七次过渡与 `swin`；面介电与离子可及度都用它 | `vacc.c` | 否 |
-| APOLAR | SASA 可直接用 3.2 已复现的 APBS 参考球采样；体积（press）与 WCA 色散积分（`bconc`、grid） | `vacc.c` `Vacc_totalSAV`、`Vacc_wcaEnergy` | 否 |
+| 一般离子组成与 `npbe` | ✅ 2026-12-04：`pb/nonlinear_ions.py`（一般离子 Newton，现有 1:1 sinh 未动），能量按 `Vpmg_energy`；APBS 对拍 8 例在容差内（计划 `docs/superpowers/plans/2026-12-04-jaxpbsa-2-0-npbe.md`，RESULTS §30）；mg-auto、calcforce、calcenergy comps 配 npbe 未做 | `vpmg.c` `Vpmg_qmEnergy`、`Vpmg_dielEnergy`、PMG 非线性项 | 否 |
+| 派生场 `lap/edens/ndens/qdens` | ✅ 2026-12-04：`apbs/derived.py`，连同 `smol/sspl/vdw/ivdw`；APBS 对拍 5 例在容差内（计划 `docs/superpowers/plans/2026-12-04-jaxpbsa-2-0-derived-fields.md`，RESULTS §31）。按源码 `lap` 为二阶导平均、`edens` 为 ε\|∇u\|² | `Vpmg_fillArray` 的 VDT_* 分支 | 否 |
+| `calcforce total/comps` | ✅ 2026-12-04：`apbs/forces_ref.py` + `make_force_solver(components=True)`，APBS 16 例对拍在容差内；只支持 mg-manual + chgm spl2/spl4（RESULTS §29） | `Vpmg_qfForce`、`Vpmg_dbForce`、`Vpmg_ibForce`、`Vacc_splineAcc*` | 否 |
+| `srfm spl2/spl4` | ✅ 2026-12-03：主机端 `apbs/surface_spline.py` 逐行复现 `fillcoCoefSpline`/`fillcoCoefSpline4`，APBS 对拍 8 例在容差内；可微 `pb/surface_spline.py` 接入 `make_force_solver(srfm=)`（计划 `docs/superpowers/plans/2026-12-03-jaxpbsa-2-0-srfm-spline.md`，RESULTS §28） | `vpmg.c` | 否 |
+| APOLAR | ✅ 能量部分 2026-12-04：`apbs/apolar.py` + `formats/vparam.py`（`read parm flat`），APBS 对拍 6 例在 12 位打印精度内（计划 `docs/superpowers/plans/2026-12-04-jaxpbsa-2-0-apolar.md`，RESULTS §32）；APOLAR 力 2026-12-04 完成（逐原子 ≤ 1.2e-13 相对峰值） | `vacc.c` `Vacc_totalSAV`、`Vacc_wcaEnergy` | 否 |
 | YAML/JSON 输入 | 适配到现有 `ApbsInput`；先确认快照里哪些 schema 真能执行（附录 §1） | `apbs/input_file/` | 否 |
 | `mg-para` | 串行模拟分区：`pdime`、`ofrac`、分区能量（与 3.6 的 `partID` 逻辑共用） | `nosh.c`、`Vpmg_setPart` | 否 |
 | 其他求解家族（FE、BEM、Geoflow、PB-AM/SAM） | 只做外部运行器接口，不实现数值核心 | — | 有用例时再议 |

@@ -75,7 +75,7 @@
 | `write kappa` | 快照 C 解析和输出路径存在。与 APBS 导入同一文件的结果及实际方程系数对拍。 |
 | `write smol`、`sspl` | 分子和 spline 两种溶剂可及图，按各自定义重建，测试域内外和界面过渡。 |
 | `write vdw`、`ivdw` | 原始原子有效体积与膨胀后离子可及图，核查零探针、离子半径及补集方向。 |
-| `write lap`、`edens` | 分别输出势的 Laplacian 与 $-\nabla\cdot\epsilon\nabla\phi$。用恒定介电和解析离散场核对符号及边界值；离子项另外记录。 |
+| `write lap`、`edens` | 分别输出势的 Laplacian 与 $-\nabla\cdot\epsilon\nabla\phi$。用恒定介电和解析离散场核对符号及边界值；离子项另外记录。**2026-12-04 按快照源码核实**（`vpmg.c:1060-1108`）：`lap` 实为 (u_xx+u_yy+u_zz)/3（`Vgrid_curvature` cflag=1），壳层为 0；`edens` 实为 ε·\|∇u\|²（ε 由 `Vacc_molAcc` 给出），不是 −∇·ε∇φ。实现以源码为准，已与 3.4.1 对拍。 |
 | `write ndens`、`qdens` | 离子数密度和电荷密度，分别对拍体相值、价数权重、离子排除域和高势下的表达式。 |
 | `write 3dmap` | 在通用 C 解析器设置 PB-AM 的输出标志，归到 PB-AM/PB-SAM 选项。 |
 | 输出格式 `dx/gz/dxbin/uhbd/avs/flat` | ASCII DX 优先。其余按具体计算类型与字段组合支持。FE 的 AVS UCD 属于非结构网格，原子势 flat 属于按原子记录。 |
