@@ -95,9 +95,36 @@ def test_mg_auto_spl2_volume_partition_is_listed():
     assert any("spl2" in m and "体积能量" in m for m in msgs)
 
 
-def test_npbe_is_listed():
-    msgs = unsupported_phase1(parse_apbs_input(OK.replace("lpbe", "npbe")))
-    assert any("npbe" in m for m in msgs)
+def test_npbe_is_supported_for_mg_manual_and_listed_otherwise():
+    # 2026-12-04 Phase 4.4 起 npbe (mg-manual) 已支持; 仍不支持: mg-auto、calcforce、calcenergy comps
+    assert unsupported_phase1(parse_apbs_input(OK.replace("lpbe", "npbe"))) == []
+    auto = OK.replace("lpbe", "npbe").replace("mg-manual", "mg-auto").replace(
+        "    grid 0.5 0.5 0.5\n    gcent mol 1\n",
+        "    cglen 40 40 40\n    fglen 20 20 20\n    cgcent 0 0 0\n    fgcent 0 0 0\n")
+    assert any("npbe 目前只支持 mg-manual" in m for m in unsupported_phase1(parse_apbs_input(auto)))
+    comps = OK.replace("lpbe", "npbe").replace("calcenergy total", "calcenergy comps")
+    assert any("npbe + calcenergy comps" in m for m in unsupported_phase1(parse_apbs_input(comps)))
+
+
+def test_run_input_npbe_salt_and_zero_salt(tmp_path):
+    c = np.array([[0.1, -0.2, 0.05], [1.9, 0.3, 0.1]])
+    write_pqr(tmp_path / "m.pqr", c, [2.0, -0.5], [2.0, 1.7])
+    base = _manual_and_dummy()[0].replace("ion.pqr", "m.pqr")
+    (tmp_path / "lin.in").write_text(base)
+    (tmp_path / "npbe0.in").write_text(base.replace("lpbe", "npbe"))
+    (tmp_path / "npbe.in").write_text(base.replace("    lpbe\n", "    npbe\n" + _SALT))
+    (tmp_path / "linsalt.in").write_text(base.replace("    lpbe\n", "    lpbe\n" + _SALT))
+    lin = run_input(tmp_path / "lin.in", tol=1e-10)[0]
+    z = run_input(tmp_path / "npbe0.in", tol=1e-10)[0]
+    # 零盐 npbe = lpbe (APBS Vpmg_energy: 零盐 total = ½ qf)
+    assert z["energy_kT"] == pytest.approx(lin["energy_kT"], rel=1e-12)
+    n = run_input(tmp_path / "npbe.in", tol=1e-10)[0]
+    ls = run_input(tmp_path / "linsalt.in", tol=1e-10)[0]
+    assert n["converged"] and n["npbe"]["newton_converged"]
+    assert n["npbe"]["total"] == pytest.approx(n["npbe"]["qf"] - n["npbe"]["diel"] - n["npbe"]["qm"])
+    # npbe 与有盐 lpbe 不同但同量级 (精确数值由 APBS 对拍检验, 见对拍 README §14)
+    assert n["energy_kT"] != ls["energy_kT"]
+    assert abs(n["energy_kT"] - ls["energy_kT"]) < 0.1 * abs(ls["energy_kT"])
 
 
 def test_unequal_spacing_is_listed():
@@ -192,6 +219,46 @@ def test_srfm_mol_uses_apbs_faces_and_writes_full_layout(tmp_path):
 
 def test_srfm_smol_is_supported():
     assert unsupported_phase1(parse_apbs_input(OK.replace("srfm mol", "srfm smol"))) == []
+
+
+# ---- Phase 4.4: srfm spl2/spl4 (计划 2026-12-03-jaxpbsa-2-0-srfm-spline.md Task A) ----
+@pytest.mark.parametrize("srfm", ["spl2", "spl4"])
+def test_srfm_spline_is_supported(srfm):
+    assert unsupported_phase1(parse_apbs_input(OK.replace("srfm mol", f"srfm {srfm}"))) == []
+
+
+@pytest.mark.parametrize("srfm", ["spl2", "spl4"])
+def test_srfm_spline_without_swin_is_listed(srfm):
+    # pbeparm.c:237-248: spline 表面必须显式给 swin
+    txt = OK.replace("srfm mol", f"srfm {srfm}").replace("    swin 0.3\n", "")
+    msgs = unsupported_phase1(parse_apbs_input(txt))
+    assert any("swin" in m for m in msgs), msgs
+
+
+def test_srfm_spl3_is_still_listed():
+    msgs = unsupported_phase1(parse_apbs_input(OK.replace("srfm mol", "srfm spl3")))
+    assert any("srfm spl3" in m for m in msgs), msgs
+
+
+@pytest.mark.parametrize("srfm,order", [("spl2", 2), ("spl4", 4)])
+def test_srfm_spline_run_uses_apbs_spline_faces(tmp_path, srfm, order):
+    from jaxpbsa.apbs.surface_spline import spline_faces_access_apbs
+    from jaxpbsa.pb.grid import GridSpec
+    c = np.array([[0.1, -0.2, 0.05], [1.9, 0.3, 0.1]])
+    write_pqr(tmp_path / "m.pqr", c, [1.0, -0.5], [2.0, 1.7])
+    txt = (_manual_and_dummy()[1].replace("ion.pqr", "m.pqr").replace("srfm mol", f"srfm {srfm}")
+           .replace("    lpbe\n", "    lpbe\n" + _SALT).replace("    write dielx dx dielx\n",
+                                                                "    write dielx dx dielx\n    write kappa dx kappa\n"))
+    (tmp_path / "d.in").write_text(txt)
+    run_input(tmp_path / "d.in")
+    center = 0.5 * (c.min(0) + c.max(0))
+    grid = GridSpec(origin=tuple(float(center[i] - 16 * 0.5) for i in range(3)), shape=(33, 33, 33), h=0.5)
+    ex, _, _, acc = spline_faces_access_apbs(c, np.array([2.0, 1.7]), grid, 1.0, 78.54, 0.3, 2.0, 0.15, order)
+    # write_dx 用 %.10e (11 位有效数字): 判据取写出精度 rtol 1e-10
+    np.testing.assert_allclose(read_dx(tmp_path / "dielx.dx").data, ex, rtol=1e-10, atol=0)
+    np.testing.assert_allclose(read_dx(tmp_path / "kappa.dx").data, acc, rtol=1e-10, atol=1e-300)
+    assert acc.min() < 1.0 and acc.max() == 1.0       # 确实走了带盐的 spline 可及度
+    assert np.any((ex > 1.0) & (ex < 78.54))          # 有过渡带
 
 
 # ---- Phase 3 Task 3.4: 线性盐 ----
@@ -365,3 +432,141 @@ def test_run_input_rejects_unknown_constants(tmp_path):
     (tmp_path / "a.in").write_text(OK.replace("dime 65 65 65", "dime 33 33 33"))
     with pytest.raises(ValueError, match="constants"):
         run_input(tmp_path / "a.in", constants="si")
+
+
+
+# ---- Phase 4.4: calcforce (计划 2026-12-03-jaxpbsa-2-0-calcforce.md Task C2) ----
+_FORCE_IN = """read
+    mol pqr m.pqr
+end
+elec name solv
+    mg-manual
+    dime 33 33 33
+    grid 0.5 0.5 0.5
+    gcent 0 0 0
+    mol 1
+    lpbe
+    bcfl zero
+    pdie 1.0
+    sdie 78.54
+    chgm spl2
+    srfm SRFM
+    srad 1.4
+    swin 0.3
+    temp 298.15
+    calcenergy total
+    calcforce comps
+end
+elec name ref
+    mg-manual
+    dime 33 33 33
+    grid 0.5 0.5 0.5
+    gcent 0 0 0
+    mol 1
+    lpbe
+    bcfl zero
+    pdie 1.0
+    sdie 1.0
+    chgm spl2
+    srfm SRFM
+    srad 1.4
+    swin 0.3
+    temp 298.15
+    calcenergy total
+    calcforce comps
+end
+print elecForce solv - ref end
+quit
+"""
+
+
+def _dipole_pqr(tmp_path):
+    c = np.array([[-0.7, 0.11, 0.09], [0.8, -0.13, 0.05]])
+    write_pqr(tmp_path / "m.pqr", c, [1.0, -1.0], [1.8, 1.8])
+    return c
+
+
+def test_calcforce_is_supported_for_spline_and_listed_otherwise():
+    inp = parse_apbs_input(_FORCE_IN.replace("SRFM", "spl2"))
+    assert unsupported_phase1(inp) == []
+    msgs = unsupported_phase1(parse_apbs_input(_FORCE_IN.replace("SRFM", "spl2")
+                                               .replace("chgm spl2", "chgm spl0")))
+    assert any("calcforce + chgm spl0" in m for m in msgs), msgs
+    mixed = _FORCE_IN.replace("SRFM", "spl2").replace("calcforce comps\nend\nprint",
+                                                       "calcforce total\nend\nprint")
+    assert any("calcforce 不一致" in m for m in unsupported_phase1(parse_apbs_input(mixed)))
+
+
+def test_print_elecforce_is_solvent_minus_reference_and_matches_jax_force(tmp_path):
+    import jax.numpy as jnp
+    import jaxpbsa
+    from jaxpbsa.constants import KT_TO_KCAL
+    from jaxpbsa.pb import PBParams, make_force_solver
+    from jaxpbsa.pb.grid import GridSpec
+    c = _dipole_pqr(tmp_path)
+    (tmp_path / "f.in").write_text(_FORCE_IN.replace("SRFM", "spl2"))
+    res = run_input(tmp_path / "f.in", tol=1e-11, max_iter=50000)
+    pr = res[-1]["prints"][0]["force_kT_A"]
+    for k in ("qf", "db", "ib", "tot"):
+        want = np.asarray(res[0]["force_kT_A"][k]) - np.asarray(res[1]["force_kT_A"][k])
+        np.testing.assert_array_equal(np.asarray(pr[k]), want)
+    assert np.all(np.asarray(res[1]["force_kT_A"]["db"]) == 0.0)   # 参考态均匀介电
+    old = jaxpbsa.dtype()
+    jaxpbsa.set_precision(64)
+    try:
+        g = GridSpec(origin=(-8.0,) * 3, shape=(33, 33, 33), h=0.5)
+        p = PBParams(surface="gaussian", gauss_selfcorr=False, ionic_strength_M=0.0, eps_out=78.54,
+                     tol=1e-11, max_iter=50000, precond="jacobi", ref_solver="pcg")
+        out = make_force_solver(g, np.array([1.8, 1.8]), p, chgm="spl2", boundary="zero",
+                                reference_boundary="zero", srfm="spl2", swin=0.3,
+                                components=True)(jnp.asarray(c), jnp.asarray([1.0, -1.0]),
+                                                 jnp.asarray([1.8, 1.8]))
+    finally:
+        jaxpbsa.set_precision(32 if old == jnp.float32 else 64)
+    # APBS 路径 (主机构图 + APBS 公式) 与 JAX 自动微分: 只差构图的 VPMGSMALL 跳过与求解容差。
+    # 2026-12-04 实测 (tol 1e-11): qf 4.9e-10 / 峰值 90.4 (5.5e-12)、db 1.0e-11 / 31.4 (3.3e-13);
+    # 判据取实测相对峰值 ×10 → 1e-10·峰值。
+    for k in ("qf", "db", "ib"):
+        jx = np.asarray(out[k]) / KT_TO_KCAL
+        np.testing.assert_allclose(np.asarray(pr[k]), jx, rtol=0,
+                                   atol=1e-10 * max(1.0, float(np.abs(jx).max())))
+
+
+def test_calcforce_with_srfm_mol_gives_zero_db_ib_with_note(tmp_path):
+    _dipole_pqr(tmp_path)
+    (tmp_path / "f.in").write_text(_FORCE_IN.replace("SRFM", "mol"))
+    res = run_input(tmp_path / "f.in")
+    assert np.all(np.asarray(res[0]["force_kT_A"]["db"]) == 0.0)
+    assert any("db/ib 只对 spline" in n for n in res[0]["force_notes"])
+
+
+# ---- Phase 4.4: 派生场写出 (计划 2026-12-04-jaxpbsa-2-0-derived-fields.md) ----
+def test_derived_writes_supported_and_limits_listed():
+    kinds = ("lap", "edens", "ndens", "qdens", "smol", "sspl", "vdw", "ivdw")
+    txt = OK.replace("    write pot dx pot", "    write pot dx pot\n" + "\n".join(
+        f"    write {k} dx {k}" for k in kinds))
+    assert unsupported_phase1(parse_apbs_input(txt)) == []
+    dummy = txt.replace("mg-manual", "mg-dummy").replace("    write pot dx pot\n", "")
+    msgs = unsupported_phase1(parse_apbs_input(dummy))
+    for k in ("lap", "edens", "ndens", "qdens"):
+        assert any(f"不能 write {k}" in m for m in msgs), (k, msgs)
+    assert not any("write smol" in m or "write vdw" in m for m in msgs)
+    no_swin = txt.replace("    swin 0.3\n", "")
+    assert any("write sspl 需要 swin" in m for m in unsupported_phase1(parse_apbs_input(no_swin)))
+
+
+def test_run_input_writes_vdw_and_lap(tmp_path):
+    from jaxpbsa.apbs import derived
+    from jaxpbsa.pb.grid import GridSpec
+    c = np.array([[0.1, -0.2, 0.05], [1.9, 0.3, 0.1]])
+    write_pqr(tmp_path / "m.pqr", c, [1.0, -0.5], [2.0, 1.7])
+    txt = (_manual_and_dummy()[0].replace("ion.pqr", "m.pqr")
+           .replace("    write pot dx pot\n", "    write pot dx pot\n    write vdw dx vdw\n    write lap dx lap\n"))
+    (tmp_path / "d.in").write_text(txt)
+    run_input(tmp_path / "d.in", tol=1e-10)
+    center = 0.5 * (c.min(0) + c.max(0))
+    grid = GridSpec(origin=tuple(float(center[i] - 16 * 0.5) for i in range(3)), shape=(33, 33, 33), h=0.5)
+    assert np.array_equal(read_dx(tmp_path / "vdw.dx").data, derived.vdw_acc(c, np.array([2.0, 1.7]), grid))
+    pot = read_dx(tmp_path / "pot.dx").data
+    np.testing.assert_allclose(read_dx(tmp_path / "lap.dx").data, derived.lap_field(pot, grid),
+                               rtol=0, atol=1e-6 * float(np.abs(derived.lap_field(pot, grid)).max()))

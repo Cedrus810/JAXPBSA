@@ -44,9 +44,10 @@ def test_print_invalid_expressions_are_input_errors(expr):
         parse_apbs_input(BASE + f"print elecEnergy {expr} end\n")
 
 
-def test_print_force_is_recognized_but_unsupported():
+def test_print_force_requires_calcforce():
+    # 2026-12-04 Phase 4.4 起 PRINT elecForce 已支持; 仍不支持的是引用未设 calcforce 的 ELEC
     inp = parse_apbs_input(BASE + "print elecForce solv end\n")
-    assert any("elecforce" in m for m in unsupported_phase1(inp))
+    assert any("未设置 calcforce" in m for m in unsupported_phase1(inp))
 
 
 def test_print_requires_calculated_energy():

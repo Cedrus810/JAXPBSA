@@ -117,3 +117,47 @@ def test_gauss_selfcorr_is_rejected():
     _, _, radii = _cases()["ion"]
     with pytest.raises(ValueError, match="gauss_selfcorr"):
         make_force_solver(_grid(), radii, _params(gauss_selfcorr=True))
+
+
+
+# ---- Phase 4.4: APBS spline 表面 (srfm spl2/spl4) 的坐标力 ----
+@pytest.mark.parametrize("srfm", ["spl2", "spl4"])
+@pytest.mark.parametrize("chgm", ["spl2", "spl4"])
+@pytest.mark.parametrize("name", ["ion", "dipole"])
+def test_spline_surface_force_matches_central_difference(srfm, chgm, name):
+    coords, q_np, r_np = _cases()[name]
+    fn = make_force_solver(_grid(), r_np, _params(), chgm=chgm, boundary="zero",
+                           reference_boundary="zero", srfm=srfm, swin=0.3)
+    q, radii = jnp.asarray(q_np), jnp.asarray(r_np)
+    out = fn(jnp.asarray(coords), q, radii)
+    assert bool(out["converged"])
+    force = np.asarray(out["force_kcal_mol_A"])
+    # spl4 表面的七次多项式有 ~4e-10 的求值噪声, 差分步长取 δ 扫描的平衡点 1e-4
+    # (tests/test_pb_surface_spline.py 注释); spl2 沿用 1e-5
+    step = 1e-5 if srfm == "spl2" else 1e-4
+    for index in np.ndindex(coords.shape):
+        fd = _central_force(fn, coords, q, radii, index, step=step)
+        np.testing.assert_allclose(force[index], fd, rtol=2e-5, atol=2e-6)
+
+
+@pytest.mark.parametrize("srfm", ["spl2", "spl4"])
+def test_spline_surface_force_with_salt(srfm):
+    # 有盐: κ̄² 随坐标变化, 离子可及度用 R + ion_radius
+    coords, q_np, r_np = _cases()["dipole"]
+    fn = make_force_solver(_grid(), r_np, _params(ionic_strength_M=0.15), chgm="spl2",
+                           boundary="mdh", reference_boundary="coulomb", srfm=srfm, swin=0.3)
+    q, radii = jnp.asarray(q_np), jnp.asarray(r_np)
+    out = fn(jnp.asarray(coords), q, radii)
+    assert bool(out["converged"])
+    for index in [(0, 0), (1, 2)]:
+        fd = _central_force(fn, coords, q, radii, index, step=1e-5 if srfm == "spl2" else 1e-4)
+        np.testing.assert_allclose(out["force_kcal_mol_A"][index], fd, rtol=2e-5, atol=2e-6)
+
+
+def test_spline_surface_ignores_params_surface_and_rejects_bad_srfm():
+    _, _, radii = _cases()["ion"]
+    make_force_solver(_grid(), radii, _params(surface="binary", gauss_selfcorr=True), srfm="spl2")
+    with pytest.raises(ValueError, match="srfm"):
+        make_force_solver(_grid(), radii, _params(), srfm="spl3")
+    with pytest.raises(ValueError, match="swin"):
+        make_force_solver(_grid(), radii, _params(), srfm="spl2", swin=0.0)
