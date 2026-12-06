@@ -23,7 +23,7 @@ import jax.numpy as jnp
 
 jax.config.update("jax_enable_x64", True)  # capability: float64 must exist for reductions
 
-__version__ = "0.1.0"
+__version__ = "1.3.0"
 
 #: dtype for stored grids/coordinates and the PB solve. Reductions ignore this.
 DTYPE = jnp.float32

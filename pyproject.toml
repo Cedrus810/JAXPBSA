@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jaxpbsa"
-version = "0.1.0"
-description = "JAX-accelerated MM/PBSA analysis for OpenMM trajectories"
+version = "1.3.0"
+description = "Differentiable Poisson–Boltzmann electrostatics in JAX (energies, forces, HVPs), APBS-compatible PB core, and online MM/PBSA for OpenMM"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 classifiers = [
     "License :: OSI Approved :: MIT License",
 ]
-dependencies = ["numpy", "jax"]
+dependencies = ["numpy", "jax", "scipy"]  # 测过的版本见 docs/JAXPBSA_3_0_USAGE.md §9（依赖支持矩阵）
 
 [project.optional-dependencies]
 openmm = ["openmm"]
