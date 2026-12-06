@@ -2,7 +2,7 @@
 
 对应两份 code review 的回应 + 后续实测。所有性能数字见 [RESULTS.md](./RESULTS.md)。
 
-## 1.3.0 发布说明（2026-12-06，包版本号 0.1.0 → 1.3.0，内容为 JAXPBSA 3.0 设计稿的发布范围；用户原话（2026-12-06）："好的 这些玩意儿版本号 你写成1.3.0 不写3.0.0"；tag 待用户）
+## 1.3.0 发布说明（2026-12-06，包版本号 0.1.0 → 1.3.0，内容为 JAXPBSA 3.0 设计稿的发布范围；用户原话（2026-12-06）："好的 这些玩意儿版本号 你写成1.3.0 不写3.0.0"；tag `v1.3.0`，2026-12-06 打在 `aa6ccd8` 并已推送）
 
 - **新增（可微静电学库）**：`jaxpbsa.engine`（`Engine`/`Grid`/`pb_model`/`System`，nm/e/kJ/mol）；Poisson/LPB/NPB 的能量 U = ΔJ* − ΔW_out，包络力，隐式微分（前向、反向），约化 HVP；模型参数梯度（ε_in、ε_out、盐、w、离子半径、线性 PB 温度、NPB 浓度）；状态码与可靠性报告（`hvp_report`、`energy_grad_report`、`error_report`、`eggbox_report`、`precision`）；响应算符、参数路径与反演；粒子静电（Ewald、PME、晶胞导数）；QEq 与诱导偶极（含 Thole、周期 QEq、QEq + PB）。
 - **不变**：2.0 的 API 与默认值（`pb/boundary.py` 两处修复 fp64 取值逐位不变，2.0 回归 258 passed）；1.0 在线 MM/PBSA。
