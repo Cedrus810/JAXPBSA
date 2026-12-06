@@ -230,3 +230,119 @@ APBS 3.4.1 核对（0.15 M、`bcfl sdh`、65³、APBS 常数，`experiments/2026
 | dipole | 0.00427692 / 0.00427693 | 4.4e-9 |
 
 mobile 的差在 APBS 日志 `%g`（6 位有效数字）舍入以内；fixed/dielectric 约 1e-3 kT 的差同样是 6 位有效数字舍入（1634 kT 上为 6e-7）。
+
+
+## 12. `srfm spl2` / `spl4`（`<case>_apbsspl{2,4}[_salt0.15]`，Phase 4.4，2026-12-03）
+
+计划：`docs/superpowers/plans/2026-12-03-jaxpbsa-2-0-srfm-spline.md`。新增 APBS `srfm spl2`/`spl4`：主机端 `apbs/surface_spline.py` 逐行复现 `vpmg.c` `fillcoCoefSpline`/`fillcoCoefSpline4`（逐原子连乘、VPMGSMALL 跳过、盒外/零半径原子忽略、spl4 各数组幂次取法照搬），APBS 输入路径放开 `srfm spl2/spl4`（缺 `swin` 报错，`spl3` 仍未支持）；可微版本 `pb/surface_spline.py`（log 空间连乘，内核精确为 0），`make_force_solver(..., srfm=, swin=)` 接入坐标力。
+
+运行：`python scripts/apbs_compare.py <case> --mode apbsspl2|apbsspl4 [--salt 0.15]`（181 CPU，APBS 3.4.1，swin 0.3，pdie 1 / sdie 78.54，零边界，spl0 电荷）。判据沿用：面图到 DX 输出精度（APBS `%12.6e`，半 ulp 5e-7）；剥离源项常数比（有盐用 APBS 常数重解）后场最大差/峰值 ≤ 1e-5、APBS 势相对残差 ≤ 1e-5。
+
+| 算例 | 过渡面数 | 面介电最大相对差 | 场差/峰值 | APBS 势相对残差 | 能量差 (kT) | APBS 能量 (kT) |
+|---|---:|---:|---:|---:|---:|---:|
+| ion spl2 | 684 | 2.15e-7 | 4.45e-7 | 8.83e-7 | −8.10e-4 | 1618.6326 |
+| dipole spl2 | 834 | 3.81e-7 | 5.38e-7 | 7.30e-7 | −2.48e-4 | 502.4757 |
+| s4lig spl2 | 20400 | 4.93e-7 | 4.73e-7 | 1.23e-6 | −7.62e-3 | 14626.9204 |
+| dipole spl2 0.15 M | 834 | 3.81e-7 | 6.06e-7 | 6.56e-7 | −2.48e-4 | 502.4713 |
+| ion spl4 | 684 | 3.96e-7 | 4.10e-7 | 8.08e-7 | −8.44e-4 | 1622.7817 |
+| dipole spl4 | 834 | 4.83e-7 | 5.55e-7 | 7.11e-7 | −2.54e-4 | 506.4233 |
+| s4lig spl4 | 20382 | 4.99e-7 | 6.61e-7 | 1.24e-6 | −7.56e-3 | 14679.9109 |
+| dipole spl4 0.15 M | 834 | 4.83e-7 | 7.50e-7 | 8.34e-7 | −2.54e-4 | 506.4189 |
+
+有盐时离子可及度与 APBS `kappa.dx` 最大绝对差 4.9e-8（spl2）/ 4.9e-8（spl4），在 DX 精度内。8 例全部在容差内；s4lig 能量差与 §5 `srfm mol` 下同量级。证据：各目录 `report.json`、`apbs.log`；运行日志 `experiments/2026-12-03_jaxpbsa2_srfm_spline/compare_run.log`。
+
+可微版本（Task B）：与主机复现在舍入界内一致（spl2 64ε；spl4 64ε·Σ|c_k|e^k，因单项式基求值有抵消，实测 p(e)−1 = 3.8e-10）；ion/dipole × 表面 spl2/spl4 × 电荷 spl2/spl4 的坐标力与 fp64 中心差分一致（rtol 2e-5、atol 2e-6）。spl4 表面的差分步长按 δ 扫描取 1e-4：δ = 1e-3/1e-4/1e-5/1e-6/1e-7 时 (0,0) 分量差 −1.9e-5/−3.9e-7/+2.7e-5/−3.6e-4/+6.1e-3（舍入噪声被 1/δ 放大）；spl2 在 1e-5–1e-6 处差 ≤ 6e-9。
+
+
+## 13. `calcforce comps` 与 `PRINT elecForce`（`<case>_force_<srfm>_<chgm>[_salt0.15]`，Phase 4.4，2026-12-04）
+
+计划：`docs/superpowers/plans/2026-12-03-jaxpbsa-2-0-calcforce.md`。APBS `calcforce comps/total` 与 `PRINT elecForce`：`apbs/forces_ref.py` 照抄 `qfForceSpline2/4`、`Vpmg_dbForce`、`Vpmg_ibForce`（LPBE）与 `Vacc_splineAccGradAtomNorm/4`；`make_force_solver(components=True)` 把 JAX 坐标力拆为 qf/db/ib/bc（分别只经电荷图、面介电、κ̄²、壳层），`constants="apbs"` 供对拍；APBS 输入放开 mg-manual + chgm spl2/spl4 的 calcforce，`run_input` 按 APBS 公式输出逐原子/净力，`PRINT elecForce` 按块加减。
+
+**C1（同一个 JAX 收敛解上，APBS 公式 vs JAX 分量，dipole 33³ h 0.5，0.15 M，APBS 常数）**：表面 spl2 下 qf/db/ib 相对峰值差 2.3e-12 / 1.0e-13 / 1.1e-11；表面 spl4 下 db 8.1e-8、ib 4.4e-6——来源是七次多项式单项式求值的抵消（R+irad = 3.8 Å 时 ε·Σ|c_k|e^k = 3.0e-7，fp64 值与导数对 40 位精确值最大差 1.5e-7；R = 1.8 Å 时 2.3e-9），两边各带这一噪声，再经归一化梯度 1/χ 放大。测试判据取实测 ×10：spl2 1e-10、spl4 5e-5。
+
+**C2（APBS 3.4.1，`print elecForce solv - ref end` 的逐原子 12 位输出，单位 kT/Å）**：`python scripts/apbs_compare.py <case> --force SRFM CHGM [--salt 0.15]`；溶剂块 sdie 78.54、参考块 sdie 1、两块 `bcfl zero`、swin 0.3、srad 1.4；JAX 用 APBS 常数、tol 1e-10。
+
+| 算例 | qf | db | ib | 总力 | 总力峰值 (kT/Å) |
+|---|---:|---:|---:|---:|---:|
+| dipole spl2/spl2 | 2.0e-7 | 7.2e-7 | — | 2.2e-7 | 22.9 |
+| dipole spl2/spl4 | 1.8e-7 | 8.5e-7 | — | 2.0e-7 | 22.8 |
+| dipole spl4/spl2 | 1.3e-7 | 5.1e-7 | — | 1.4e-7 | 23.1 |
+| dipole spl4/spl4 | 1.2e-7 | 5.5e-7 | — | 1.4e-7 | 23.0 |
+| dipole spl2/spl2 0.15 M | 2.0e-7 | 7.2e-7 | 2.0e-7 | 2.2e-7 | 22.9 |
+| dipole spl2/spl4 0.15 M | 1.8e-7 | 8.5e-7 | 1.8e-7 | 2.0e-7 | 22.8 |
+| dipole spl4/spl2 0.15 M | 1.3e-7 | 5.1e-7 | 6.5e-8 | 1.4e-7 | 23.1 |
+| dipole spl4/spl4 0.15 M | 1.2e-7 | 5.5e-7 | 5.5e-8 | 1.4e-7 | 23.0 |
+| s4lig spl2/spl2 | 2.2e-6 | 1.5e-7 | — | 2.1e-6 | 60.7 |
+| s4lig spl2/spl4 | 1.6e-6 | 1.4e-7 | — | 1.6e-6 | 60.0 |
+| s4lig spl4/spl2 | 2.4e-6 | 3.0e-7 | — | 2.3e-6 | 59.7 |
+| s4lig spl4/spl4 | 1.8e-6 | 2.8e-7 | — | 1.8e-6 | 59.2 |
+
+表中为各分量最大差 / 该分量 APBS 峰值（列名“表面/电荷”）。ion 的溶剂化力本身是零附近的噪声（APBS 净力 5e-7–1e-6 kT/Å，JAX spl2 表面 ~1e-13、spl4 表面 ~5e-8），相对差无意义，记绝对差：总力 ≤ 9.2e-7 kT/Å。全部 16 例 JAX 收敛。判据：沿用用户 2026-12-02 同意的场容差口径，分量最大差/峰值 ≤ 1e-5（ion 用绝对差，≤ APBS 自身净力噪声量级）；16 例全部满足。
+
+s4lig 分子净力约 (−63, 22, −22) kT/Å（spl2/spl2），APBS 与 JAX 一致：两块都是 `bcfl zero`（接地盒），配体电荷分布不对称时盒壁的像电荷作用不抵消，不是连续极限下的物理溶剂化净力。
+
+输入路径（`run_input`，主机构图 + APBS 公式）与 JAX 自动微分分量：dipole qf 5.5e-12、db 3.3e-13（相对峰值）。运行日志 `experiments/2026-12-03_jaxpbsa2_srfm_spline/force_run.log`。
+
+
+## 14. `npbe` 与一般离子组成（`<case>_npbe_<srfm>_<ions>[_q3]`，Phase 4.4，2026-12-04）
+
+计划：`docs/superpowers/plans/2026-12-04-jaxpbsa-2-0-npbe.md`。APBS `npbe` 与一般离子组成：新模块 `pb/nonlinear_ions.py`（离子项 f(u)=Σ_j(−s_j q_j)e^{−q_j u}，s_j=c_j/2I，|q u|>30 一阶延拓保持凸；Newton 结构同现有 1:1，另加“全步残差减半即接受”）；能量按 APBS `Vpmg_energy`（有盐 qf − diel − qm，零盐 ½qf）；APBS 输入放开 mg-manual 的 `npbe`（mg-auto、calcforce、calcenergy comps 仍列出）；现有 `nonlinear.py` 未改。
+
+运行：`python scripts/apbs_compare.py <case> --npbe SRFM [--ions z:c:r,...] [--qscale k]`（181 CPU，APBS 3.4.1，`bcfl zero`，chgm spl0，`run_input(..., constants="apbs", tol=1e-10)`）。“APBS 势相对残差”= APBS 写出的势在本方**非线性**算子（精确指数）下的真残差 / ‖b‖。
+
+| 算例（表面 / 离子） | 场差/峰值 | APBS 势相对残差 | APBS 总能 (kT) | 总能差 (kT) | qm (kT) | qm 差 | 离子区 max\|q u\| | Newton 步 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| dipole mol 1:1 0.15 M | 2.5e-7 | 5.7e-7 | 514.7082 | −1.5e-11 | 3.9493e-3 | −4.7e-10 | 0.45 | 2 |
+| dipole mol 2:1 (Mg²⁺ 0.05 + Cl⁻ 0.1) | 2.7e-7 | 4.5e-7 | 514.7081 | 1.1e-10 | 3.9640e-3 | −4.9e-10 | 0.90 | 2 |
+| dipole spl2 1:1 | 1.2e-7 | 3.4e-7 | 502.4713 | −7.0e-11 | 3.7993e-3 | −6.7e-11 | 0.53 | 2 |
+| dipole spl2 2:1 | 4.2e-7 | 5.9e-7 | 502.4713 | −1.3e-10 | 3.8131e-3 | −9.0e-11 | 1.07 | 2 |
+| ion ×3 mol 1:1 | 6.3e-8 | 5.0e-7 | 14712.8908 | 2.7e-10 | 7.6316e-1 | 6.9e-10 | 3.16 | 4 |
+| ion ×3 mol 2:1 | 2.3e-8 | 4.9e-7 | 14713.1051 | −1.9e-10 | 7.0303e-1 | 1.8e-10 | 6.68 | 3 |
+| s4lig mol 1:1 | 1.9e-7 | 7.7e-7 | 14915.5479 | −3.5e-10 | 7.1365e-1 | −5.2e-8 | 2.75 | 3 |
+| dipole mol 零盐 | 1.8e-7 | 4.3e-7 | 514.7127 | 2.2e-5 | — | — | — | 0 |
+
+8 例全部在判据内（场 ≤ 1e-5、残差 ≤ 1e-5）。有盐时总能差 ≤ 3.5e-10 kT，远小于分量差（qf、diel 各约 4e-5 kT）：npbe 能量泛函在解处驻定，势误差只以二阶进入总能。零盐 npbe 退回 ½qf，能量差 2.2e-5 kT（相对 4e-8），与 lpbe 对拍同量级。离子区 max|q u| ≤ 6.7，没有触发 |q u|>30 的延拓段，也远离 APBS 的 ±85 截断。
+
+**Newton 停滞的修复**：ion ×3、1:1 首轮在 60 步时报未收敛（真残差停在 1.66e-10·‖b‖，tol 1e-10），场与 APBS 已一致到 6e-8。诊断：最大残差在离子区边上（2.8e-5，远大于该处舍入），能量 Armijo 判据在近收敛时被大自能的舍入支配，全步被拒、只走噪声级小步。改为每步先试全 Newton 步、残差范数减半即接受，否则走能量回溯：该例 4 步收敛到 3.2e-13·‖b‖，2:1 不变（3 步 1.3e-11）。表中 ion ×3 1:1 为修复后重跑；其余 7 例在修复前跑出（都在 2–3 步内由能量线搜索接受全步收敛，修复不改变其收敛解）。现有 `nonlinear.npb_newton`（1:1）用同一能量线搜索，按“现有的不动”未改。运行日志 `experiments/2026-12-04_jaxpbsa2_npbe/npbe_run.log`。
+
+
+## 15. 派生场与可及度图（`<case>_derived_<lpbe|npbe>[_salt0.15]`，Phase 4.4，2026-12-04）
+
+计划：`docs/superpowers/plans/2026-12-04-jaxpbsa-2-0-derived-fields.md`。APBS `write lap/edens/ndens/qdens/smol/sspl/vdw/ivdw`：新模块 `apbs/derived.py` 照 `Vpmg_fillArray`、`Vgrid_curvature/gradient`、`Vacc_vdwAcc/ivdwAcc/molAcc/splineAccAtom`；按源码，`lap` = (u_xx+u_yy+u_zz)/3，`edens` = ε·|∇u|²（ε 由 molAcc 给出，附录 §4 写的 −∇·ε∇φ 与源码不符），`ndens/qdens` 只在 ivdw 可及节点、lpbe 用二阶展开、npbe 用指数（M）；mg-manual 放开（mg-dummy 不能写需要电势的四种，mg-auto 未放开）。
+
+运行：`python scripts/apbs_compare.py <case> --derived lpbe|npbe [--salt 0.15]`（181 CPU，APBS 3.4.1，`srfm mol`，`bcfl zero`，swin 0.3，srad 1.4；JAX 为 `run_input(..., constants="apbs", tol=1e-10)`）。表中为最大差/APBS 峰值；“固定电势检验”把 APBS 写出的 pot.dx 代入本方公式，再与 APBS 写出的派生场比，隔离公式差与势差（pot.dx 只有 7 位有效数字，二阶差分放大，lap 一项因此高于直接对比）。
+
+| 算例 | lap | edens | ndens | qdens | sspl | smol/vdw/ivdw 不同点数 | 固定电势检验 lap/edens/ndens/qdens |
+|---|---:|---:|---:|---:|---:|---|---|
+| dipole lpbe 零盐 | 2.0e-8 | 1.2e-7 | — | — | 4.8e-8 | 0/0/0（274,625 点） | 2.5e-7 / 3.3e-7 / — / — |
+| dipole lpbe 0.15 M | 2.0e-8 | 3.1e-7 | 1.7e-7 | 4.9e-7 | 4.8e-8 | 0/0/0 | 3.7e-7 / 7.3e-7 / 1.6e-7 / 4.5e-7 |
+| dipole npbe 0.15 M | 2.0e-8 | 3.3e-7 | 1.6e-7 | 4.8e-7 | 4.8e-8 | 0/0/0 | 4.9e-7 / 7.3e-7 / 1.6e-7 / 3.7e-7 |
+| s4lig lpbe 0.15 M | 1.3e-7 | 3.0e-7 | 7.4e-7 | 9.1e-7 | 5.0e-8 | 0/0/0（912,673 点） | 2.7e-7 / 2.7e-7 / 5.6e-7 / 1.2e-7 |
+| s4lig npbe 0.15 M | 1.3e-7 | 3.0e-7 | 8.7e-7 | 7.2e-7 | 5.0e-8 | 0/0/0 | 2.7e-7 / 1.9e-7 / 4.8e-7 / 5.4e-7 |
+
+smol/vdw/ivdw 三张 0/1 图在 5 例上逐点相同（含 s4lig 的 molAcc：几何判据与 APBS `fastMolAcc` 的格子限定在这些算例上没有差别）；sspl 差 ≤ 5.0e-8（DX 精度）；派生场 ≤ 9.1e-7、固定电势检验 ≤ 7.3e-7，全部在场容差口径（1e-5）内。运行日志 `experiments/2026-12-04_jaxpbsa2_derived/derived_run.log`（dipole npbe 0.15 M 为单独首跑）。
+
+
+## 16. APOLAR 与 `read parm flat`（`<case>_apolar_*`、`alafrag_apolar_wca_*`，Phase 4.4，2026-12-04）
+
+计划：`docs/superpowers/plans/2026-12-04-jaxpbsa-2-0-apolar.md`。APBS `APOLAR` 与 `read parm flat`：新模块 `apbs/apolar.py`（SASA、SAV、WCA 照 `vacc.c`/`routines.c initAPOL/energyAPOL`，Vclist 自动区域、浮点累加取点、WCA 窗口的 int 截断均照搬）与 `formats/vparam.py`（flat 参数文件，按名字覆盖 PQR 的 q/R/ε，ELEC 同样生效）；`PRINT apolEnergy`；APOLAR `calcforce` 与 `PRINT apolForce` 未做（E3）。
+
+运行：`python scripts/apbs_compare.py <case> --apolar GRID GAMMA PRESS`（bconc 0）与 `python scripts/apbs_compare.py alafrag --wca GRID BCONC GAMMA PRESS`（参数文件为快照 `tools/conversion/param/vparam/vparam-amber-parm94.dat`）。γ = 0.0226778 kJ/mol/Å²，p = 0.2394 kJ/mol/Å³，dpos 0.2，sdens 10，srad 1.4。逐原子 SASA、逐原子 WCA、总非极性能都是 APBS 的 12 位输出；总 SASA、SAV 只有 `%g`。
+
+| 算例 | 逐原子 SASA 最大差 (Å²) | 逐原子 WCA 最大差 (kJ/mol) | SAV (JAX / APBS %g) | 总非极性能 (kJ/mol) | 总能差 |
+|---|---:|---:|---|---:|---:|
+| ion, grid 0.5 | 8.0e-12 | — | 163.75 / 163.75 | 42.49609151283 | 1.7e-12 |
+| dipole, grid 0.5 | 3.0e-12 | — | 180.25 / 180.25 | 46.75303682428 | 4.1e-13 |
+| s4lig, grid 0.5 | 4.9e-12 | — | 3365.625 / 3365.62 | 844.8890194535 | 3.5e-11 |
+| s4lig, grid 0.25 | 4.9e-12 | — | 3362.375 / 3362.38 | 844.1109694535 | 3.5e-11 |
+| ALA 片段 + parm94, bconc 0.033428, grid 0.5 | 4.5e-12 | 5.4e-13 | — | 51.32918070373 | 5.8e-12 |
+| 同上, grid 0.25 | 4.5e-12 | 6.5e-13 | — | 51.28457177929 | 3.5e-12 |
+
+全部在 APBS 打印精度内（12 位输出的末位舍入）。SAV 的差只来自 `%g` 打印。单球 SAV 相对 4/3·π(R+srad)³ 的误差随网格 0.5 → 0.25 为 0.73% → 0.29%（只记录）。运行日志 `experiments/2026-12-04_jaxpbsa2_apolar/apolar_run.log`。
+
+
+### 16.1 APOLAR 力（`alafrag_apolar_force_*`，2026-12-04）
+
+APOLAR 力（`calcforce total/comps`、`PRINT apolForce`）：`apolar.apolar_forces` 照 `forceAPOL`——sasa = 原子**自身** SASA 的 dpos 中心差分（`Vacc_atomdSASA`，邻居 SASA 变化不计）、sav = 可及 SAS 点位移和的解析式（`Vacc_atomdSAV`）、wca = WCA 力积分（`Vacc_wcaForceAtom`）；三项都是 APBS 存的**未乘 γ/p 的原始量**，comps 打印的 tot = −(γ·sasa + p·sav + bconc·wca)（wca 已含 ρ 又乘 bconc），`PRINT apolForce` 的 tot = 三项直接相加——这些是 APBS 源码的口径，照搬并标注。
+
+运行：`python scripts/apbs_compare.py alafrag --apolforce 0.5 0.033428 0.0226778 0.2394`（ALA 片段 + parm94，`calcforce comps`，`print apolForce np end`）。逐原子 12 位输出：sasa 最大差 3.0e-12（峰值 25.09）、sav 3.3e-12（33.49）、wca 5.0e-14（0.909）、tot 4.8e-12（54.37），相对峰值 ≤ 1.2e-13，在打印精度内。只跑了这一个算例（7 原子，三项均非零）。

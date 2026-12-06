@@ -149,3 +149,47 @@ Final review: self-review (no subagent tool —— 用户要求不起子代理)
 - 复跑：test_pb_forces/differentiable/preconditioners/multigrid/single_state/golden/batch → 58 passed（181 CPU，6m33s）。
 - 发现：`PBParams.gauss_selfcorr` 默认 True，`surface="gaussian"` 时 forces.py 把按 spl0 标定的自项修正加进 spl2/spl4 能量；修正对坐标只连续（gauss_selfcorr.py `min(f,1-f)` 折叠）。测试一律 `gauss_selfcorr=False`，未覆盖。实测单离子 h=0.5 spl2：能量 −328.50（关）/ −1133.12（开）kcal/mol；跨 x=0.25 ±1e-4 Å 力 −1.03/−0.71（关，跳差随间距线性缩小，连续）/ +103.2/−104.9（开，断开）。
 - 修：make_force_solver 遇 gauss_selfcorr=True 报 ValueError；删去力能量中的 self_correction 与无用导入；新增 test_gauss_selfcorr_is_rejected。test_pb_forces 13 passed；默认 PBParams(surface="gaussian") 调 solve_forces 报 ValueError。
+
+## 4.4 srfm spl2/spl4（用户 2026-12-03 原话："好了我给提交了"，回应"提交后开始做 4.4 srfm spl2/spl4"）
+- 读源码：pbeparm.c:237-248（spline 必须给 swin）、755-765；vpmg.c fillcoCoefSpline 4758-4986、fillcoCoefSpline4 7259-7750；vacc.c Vacc_splineAccAtom 460-504；VPMGSMALL=1e-12（vhal.h:459）。细化计划 docs/superpowers/plans/2026-12-03-jaxpbsa-2-0-srfm-spline.md。
+- Task A：apbs/surface_spline.py（主机 numpy fp64，逐原子连乘 + VPMGSMALL 跳过，spl4 epsz/kappa 用 dist2、epsx/epsy 用 VSQR(dist)）；input.py 放开 spl2/spl4、缺 swin 报错、spl3 仍未支持；run.py 两处构图统一为 _faces_and_access；apbs_compare.py 新增 --mode apbsspl2/apbsspl4（有盐重解改用本方可及度，mol 模式数值不变）。
+- 测试判据更正（我自己设紧了）：spl4 系数 smoothstep 测试原写 1e-10，实测 p(e)−1=3.8e-10（单项式基抵消），改为 64ε·Σ|项|；run_input 写出 DX 用 %.10e，原 array_equal 改为 rtol 1e-10。
+- 对拍 8 例全部在容差内（面 ≤ 4.99e-7、场 ≤ 7.5e-7、残差 ≤ 1.24e-6、能量差 ≤ 7.6e-3 kT），见对拍 README §12。
+- Task B：pb/surface_spline.py（log 空间连乘，内核计数精确 0，不做 VPMGSMALL 跳过）；forces.make_force_solver(srfm=, swin=)，srfm 给定时不看 params.surface/gauss_selfcorr。
+- 首轮 3 个 spl4 表面差分失败（差 ~5e-5）；δ 扫描：spl4 δ=1e-3..1e-7 差 −1.9e-5/−3.9e-7/+2.7e-5/−3.6e-4/+6.1e-3，是多项式求值噪声 /δ，梯度正确；spl2 正常。spl4 表面差分步长改 1e-4，判据不变。表面+力 28 passed；同批回归共 113 passed。
+- 2026-12-03 用户 "你写好计划我就下班"：读 vpmg.c Vpmg_qfForce/qfForceSpline2/4、Vpmg_dbForce、Vpmg_ibForce，vacc.c Vacc_splineAccGradAtomNorm，routines.c 力输出（comps 逐原子只在日志 %4.3e；flat 只写 calcforce total 净力 %1.12E），APBS 3.4.1 --help 有 --output-format=flat。写 docs/superpowers/plans/2026-12-03-jaxpbsa-2-0-calcforce.md（C1 JAX 分量分解 + APBS 公式参照，C2 APBS 对拍），未开工。
+
+## 4.4 calcforce（用户 2026-12-04 原话："好的我们继续"）
+- 核实计划 §5：printElecForce（routines.c:3675）逐原子 12 位输出 → C2 用 PRINT elecForce；Norm4 χ≤0 零梯度、χ>1 截 1 而 mygrad 不截。srad 默认 1.4（pbeparm.c:147，摘出到 experiments/2026-12-01_jaxpbsa2_apbs_src/）。
+- C1：apbs/forces_ref.py（qf/db/ib + grad_norm，原子内向量化；VASSERT 情形改抛 ValueError）。首版 _dbspline2 是我凭印象写的，未照源码，改用 charges.py 已核对的导数实现。forces.make_force_solver(components, constants, return_fields)：四份坐标分别进电荷图/面介电/κ̄²/壳层。
+- C1 实测：表面 spl2 qf/db/ib 2.3e-12/1.0e-13/1.1e-11；表面 spl4 db 8.1e-8、ib 4.4e-6 → 原占位判据 1e-6 失败。量化：R+irad=3.8 Å 时 ε·Σ|c_k|e^k=3.0e-7，fp64 值/导数对 40 位精确值最大差 1.5e-7（R=1.8 Å 时 2.3e-9）。判据取实测 ×10：spl2 1e-10，spl4 5e-5。7 passed。
+- C2：apbs_compare.py --force SRFM CHGM [--salt]；16 例全部 rc=0、JAX 收敛。dipole/s4lig 分量相对峰值 ≤ 2.4e-6；ion 绝对 ≤ 9.2e-7 kT/Å（力在零附近）。s4lig 在 bcfl zero 下净力 ~60 kT/Å，两边一致（接地盒像电荷）。
+- 输入路径：input.py 放开 calcforce（mg-manual + chgm spl2/spl4；usemap charge、mg-auto 仍列出）、PRINT elecForce/force（未设 calcforce、各块不一致仍列出）；run.py _force_outputs 用 forces_ref 公式。run_input vs JAX 分量实测 qf 5.5e-12、db 3.3e-13（相对峰值），判据 ×10 → 1e-10·峰值（原写 1e-8 是暂定）。
+- 旧测试 test_print_force_is_recognized_but_unsupported 按计划改为 test_print_force_requires_calcforce。同批 91 passed。
+
+## 4.4 npbe（用户 2026-12-04 原话："可以 继续往下做" → 会话中断后 "好了我们继续"）
+- 读源码：pmgc/mypdec.c eval_boltzmann_vec（ccf=zkappa2·κ、s_j=c_j/(2I)、exp 截断 ±85）、vpmg.c Vpmg_ctor2 zks2、Vpmg_energy（有盐 qf−diel−qm，零盐 ½qf）、Vpmg_qmEnergyNONLIN、vcap.h EXPMAX=85。pmgc 与 vcap 摘出到 experiments/2026-12-01_jaxpbsa2_apbs_src/。计划 docs/superpowers/plans/2026-12-04-jaxpbsa-2-0-npbe.md。
+- D1：pb/nonlinear_ions.py。1:1 与现有 npb_newton 差 2.6e-19。2:1 测试首版用全网格峰值作参照（峰值在电荷中心、无离子项），我的测试写错，改为离子区。9 passed。
+- D2：input.py 放开 mg-manual npbe（mg-auto、calcforce、calcenergy comps 列出）；run.py _solve_npbe；apbs_compare.py --npbe。8 例对拍全部在容差内。
+- 问题与修复：ion×3 1:1 Newton 60 步未收敛（停在 1.66e-10·‖b‖）。诊断：最大残差 2.8e-5 在离子区边上，非舍入；能量 Armijo 近收敛被大自能的舍入支配。改为全步残差减半即接受：4 步到 3.2e-13；该例对拍重跑：场 6.3e-8、残差 5.0e-7、总能差 2.7e-10 kT。其余 7 例为修复前结果（未重跑）。现有 npb_newton 同样设计，未改（按"现有的不动"）。
+- 一次测试运行被中止（exit 137，原因未查），重跑 55 passed。
+
+## 4.4 派生场（用户 2026-12-04 原话："可以   开干"）
+- 读源码：vpmg.c Vpmg_fillArray 917-1170、vgrid.c Vgrid_curvature/gradient（摘出 vgrid.c）、vacc.c vdwAcc/ivdwAcc/molAcc/fastMolAcc、routines.c:2815-2935 写出参数。源码与附录不一致处：lap = 二阶导平均（/3），edens = ε|∇u|²（附录写 −∇·ε∇φ），以源码为准并在附录注明。
+- apbs/derived.py；input.py 放开 8 种写出（mg-dummy 不能写需电势的 4 种、sspl 需 swin、mg-auto 未放开）；run.py _derived_field；apbs_compare.py --derived。
+- 单测 1 例我算错几何（(0,1.5,0) 探针可达），改 (0,1.0,0)。6 passed。
+- 对拍 5 例：0/1 图逐点相同；sspl ≤ 5.0e-8；派生场 ≤ 9.1e-7；固定电势检验 ≤ 7.3e-7。同批测试 66 passed。
+
+## 4.4 APOLAR（用户 2026-12-04 原话："好的 然后 你继续 往下干"）
+- 读源码：apolparm.c（全部参数必填、srfm 只 sacc、dime/glen 弃用）、nosh.c NOsh_parseAPOLAR（必须 name）、routines.c initAPOL/energyAPOL/printApolEnergy、vacc.c Vacc_SASA/atomSurf/totalSAV/wcaEnergyAtom、vclist.c 自动区域（中心包围盒 ± 1.42(r_max+sradPad)）、valist.c readPQR（有 parm 时 q/R/ε 全部覆盖）、vparam.c flat 解析与查找（不分大小写、只查第一个同名残基组）。摘出 apolparm/vclist/vparam/valist 与 vparam-amber-parm94.dat。计划 docs/superpowers/plans/2026-12-04-jaxpbsa-2-0-apolar.md。
+- E1：input.py ApolarBlock、PRINT apolEnergy 按 APOLAR 块解析；apbs/apolar.py；run.py。首版 _print_outputs 的 labels 循环先用 elecs 索引 apol 编号（会越界），改为 apolEnergy 分支先处理。对拍 ion/dipole/s4lig（s4lig 两网格）：逐原子 SASA ≤ 8e-12、总能差 ≤ 3.5e-11（12 位打印精度），SAV 与 %g 一致。
+- E2：formats/vparam.py、read parm flat 放开、run.py 覆盖 + WAT OW；ALA 片段（parm94 原子名，人工几何）两网格：逐原子 WCA ≤ 6.5e-13、总能差 ≤ 5.8e-12。
+- 测试 test_apbs_apolar 9；同批 83 passed。E3（APOLAR 力）未做。
+- APOLAR 力 E3（用户 2026-12-04 原话："可以 写吧你整个2.0还差什么"）：读 forceAPOL、Vacc_atomdSASA（mode 0 只重算自身面）、Vacc_atomdSAV（解析式）、Vacc_wcaForceAtom、printApolForce。APBS 口径怪处照搬并标注：存的是未乘 γ/p 的原始量；comps 打印 tot = −(γ·sasa + p·sav + bconc·wca)；PRINT apolForce tot = 三项直接相加。我的单测首版要求双原子 dSASA 镜像对称到 5%，实测 −9.53/+10.68（参考球不关于 x 对称），改为只检查符号。对拍 ALA 片段逐原子相对峰值 ≤ 1.2e-13。回归 74 passed。STATE §7 写入 2.0 剩余项盘点。
+
+## 收尾 A.2 GPU 证据（用户 2026-12-04 原话："开始  fulda 给你玩收尾"）
+- fulda 实测直接 NFS 挂载 /home/ruigengji（代码最新、输出立即可见），更正记忆里的“6h 同步”。5090 开跑前空闲。
+- run_all.sh 顺序：T1 S4 前后对照 ×5、T2 profile_pb2、T3 预条件器 19×4 + S4 复合物逐方法峰值；17:28–17:45，全部 rc=0。
+- 误操作：ssh 启动命令挂住，pids.txt 记到的是 ssh 包装 shell（3810225），真实作业 3810226（setsid）；已补记，停掉本地 ssh 后作业不受影响。Monitor 在作业刚结束时报“NOT RUNNING”，实际 ALL DONE 已写入（竞态），非失败。
+- 结果见 experiments/2026-12-04_jaxpbsa2_gpu_5090/README.md、RESULTS §33。
+- 2026-12-04 用户 "暂时不做可以挂起来 然后你就可以 定了"：A.1 原生 CUDA 挂起；STATE §7、设计稿 §2、CLAUDE.md 标注；commit 草稿 25 补入设计稿。
