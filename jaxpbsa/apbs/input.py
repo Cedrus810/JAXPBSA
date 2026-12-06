@@ -75,11 +75,41 @@ class ElecBlock:
 
 
 @dataclass
+class ApolarBlock:
+    """APOLAR 块 (快照 generic/apolparm.c; 计划 2026-12-04-jaxpbsa-2-0-apolar.md)。"""
+    name: str | None
+    line: int
+    mol: int | None = None
+    grid: tuple | None = None
+    bconc: float | None = None
+    dpos: float | None = None
+    gamma: float | None = None
+    press: float | None = None
+    sdens: float | None = None
+    srad: float | None = None
+    srfm: str | None = None
+    swin: float | None = None
+    temp: float | None = None
+    calcenergy: str = "no"
+    calcforce: str = "no"
+
+    @property
+    def where(self) -> str:
+        return f"apolar {self.name or '(未命名)'} (第 {self.line} 行)"
+
+
+#: APOLparm_check (apolparm.c:179-236) 要求全部显式给出
+APOLAR_REQUIRED = ("grid", "mol", "bconc", "sdens", "dpos", "press", "srfm", "srad", "swin",
+                   "temp", "gamma")
+
+
+@dataclass
 class ApbsInput:
     reads: list
     elecs: list
     prints: list
     base_dir: str
+    apolars: list = field(default_factory=list)
 
     def path(self, p: str) -> str:
         return p if os.path.isabs(p) else os.path.join(self.base_dir, p)
@@ -212,7 +242,7 @@ def _parse_elec(tk, start_line, elecs):
 
 def parse_apbs_input(text: str, base_dir: str = ".") -> ApbsInput:
     tk = _Toks(text)
-    reads, elecs, prints = [], [], []
+    reads, elecs, prints, apolars = [], [], [], []
     while tk.more():
         w, ln = tk.next()
         k = w.lower()
@@ -226,7 +256,7 @@ def parse_apbs_input(text: str, base_dir: str = ".") -> ApbsInput:
                 items.append(x)
             prints.append((items, ln))
         elif k == "apolar":
-            raise ApbsInputError(f"第 {ln} 行: APOLAR 属附录 §5, 第一批未实现")
+            _parse_apolar(tk, ln, apolars)
         elif k == "quit":
             break
         else:
@@ -248,18 +278,55 @@ def parse_apbs_input(text: str, base_dir: str = ".") -> ApbsInput:
                     raise ApbsInputError(f"第 {ln} 行: PRINT 需要 + 或 -, 得到 {ref!r}")
                 continue
             sign = 1 if i == 0 or rest[i - 1] == "+" else -1
+            # apolEnergy/apolForce 引用 APOLAR 块, 其余引用 ELEC 块 (nosh.c printcalc)
+            pool, what = ((apolars, "APOLAR") if kind in ("apolenergy", "apolforce")
+                          else (elecs, "ELEC"))
             if ref.isdigit():
                 idx = int(ref) - 1
-                if idx < 0 or idx >= len(elecs):
-                    raise ApbsInputError(f"第 {ln} 行: PRINT 编号 {ref} 超出 ELEC 范围")
+                if idx < 0 or idx >= len(pool):
+                    raise ApbsInputError(f"第 {ln} 行: PRINT 编号 {ref} 超出 {what} 范围")
             else:
-                matches = [i for i, e in enumerate(elecs) if e.name and e.name.lower() == ref.lower()]
+                matches = [i for i, e in enumerate(pool) if e.name and e.name.lower() == ref.lower()]
                 if not matches:
-                    raise ApbsInputError(f"第 {ln} 行: PRINT 找不到名为 {ref!r} 的 ELEC")
+                    raise ApbsInputError(f"第 {ln} 行: PRINT 找不到名为 {ref!r} 的 {what}")
                 idx = matches[0]
             terms.append((sign, idx))
         resolved.append(PrintBlock(kind, terms, ln))
-    return ApbsInput(reads, elecs, resolved, base_dir)
+    return ApbsInput(reads, elecs, resolved, base_dir, apolars)
+
+
+def _parse_apolar(tk, ln, apolars):
+    """nosh.c:1324-1370 NOsh_parseAPOLAR + apolparm.c APOLparm_parseToken。块必须以 name 开头。"""
+    if tk.peek() != "name":
+        raise ApbsInputError(f"第 {ln} 行: APOLAR 块必须以 name 开头 (nosh.c NOsh_parseAPOLAR)")
+    tk.next()
+    a = ApolarBlock(name=tk.next("块名")[0], line=ln)
+    while True:
+        w, wl = tk.next("APOLAR 内容或 end")
+        k = w.lower()
+        if k == "end":
+            apolars.append(a)
+            return
+        if k == "grid":
+            a.grid = tk.floats(3, "grid")
+        elif k == "mol":
+            a.mol = int(tk.floats(1, "mol")[0])
+        elif k in ("bconc", "dpos", "gamma", "press", "sdens", "srad", "swin", "temp"):
+            setattr(a, k, tk.floats(1, k)[0])
+        elif k == "srfm":
+            v = tk.next("srfm")[0].lower()
+            if v != "sacc":  # apolparm.c:287-307 只接受 sacc
+                raise ApbsInputError(f"第 {wl} 行: {a.where} 的 srfm 只能是 sacc, 得到 {v!r}")
+            a.srfm = v
+        elif k in ("calcenergy", "calcforce"):
+            v = tk.next(k)[0].lower()
+            if v not in ("no", "total", "comps"):
+                raise ApbsInputError(f"第 {wl} 行: {a.where} 的 {k} 只能是 no/total/comps")
+            setattr(a, k, v)
+        elif k in ("dime", "glen"):
+            raise ApbsInputError(f"第 {wl} 行: APOLAR 的 {k} 已被 grid 取代 (apolparm.c:592-600)")
+        else:
+            raise ApbsInputError(f"第 {wl} 行: {a.where} 里未知关键字 {w!r}")
 
 
 def elec_spacing(e: ElecBlock) -> tuple:
@@ -281,6 +348,9 @@ def max_ion_radius(e: ElecBlock) -> float:
 
 
 _PH1_WRITES = {"pot", "charge", "dielx", "diely", "dielz", "kappa"}
+#: Phase 4.4 派生场与可及度图 (计划 2026-12-04-jaxpbsa-2-0-derived-fields.md), 只在 mg-manual/mg-dummy
+_DERIVED_WRITES = {"lap", "edens", "ndens", "qdens", "smol", "sspl", "vdw", "ivdw"}
+_NEEDS_POT = {"lap", "edens", "ndens", "qdens"}
 
 
 def unsupported_phase1(inp: ApbsInput) -> list:
@@ -292,6 +362,9 @@ def unsupported_phase1(inp: ApbsInput) -> list:
             msgs.append(f"READ 第 {r.line} 行: {r.kind} {r.fmt} 未支持 (第一批只读 ASCII dx)")
         elif r.kind == "pot" and r.fmt != "dx":
             msgs.append(f"READ 第 {r.line} 行: pot {r.fmt} 未支持 (只读 ASCII dx)")
+        elif r.kind == "parm" and r.fmt == "flat":  # Phase 4.4 APOLAR E2: vparam.c flat
+            if sum(1 for x in inp.reads if x.kind == "parm") > 1:
+                msgs.append(f"READ 第 {r.line} 行: 只支持一个参数文件")
         elif r.kind in ("parm", "mesh", "kappa"):
             msgs.append(f"READ 第 {r.line} 行: {r.kind} 属后续批次")
     for e in inp.elecs:
@@ -309,8 +382,16 @@ def unsupported_phase1(inp: ApbsInput) -> list:
             for wr in e.writes:
                 if wr.kind == "pot":
                     msgs.append(f"{w} write 第 {wr.line} 行: mg-dummy 不求解, 不能 write pot")
-        if e.equation != "lpbe":
-            msgs.append(f"{w}: 方程 {e.equation} 未支持 (第一批只有 lpbe)")
+        if e.equation not in ("lpbe", "npbe"):
+            msgs.append(f"{w}: 方程 {e.equation} 未支持 (现支持 lpbe、npbe)")
+        if e.equation == "npbe":  # Phase 4.4 (计划 2026-12-04-jaxpbsa-2-0-npbe.md)
+            if e.method != "mg-manual":
+                msgs.append(f"{w}: npbe 目前只支持 mg-manual ({e.method} 的分区 qm 能量未实现)")
+            if e.calcforce != "no":
+                msgs.append(f"{w}: npbe + calcforce 未支持 (ib 力的非线性分支未实现)")
+            if e.calcenergy == "comps":
+                msgs.append(f"{w}: npbe + calcenergy comps 未支持 (逐原子/分量输出按线性公式, "
+                            "npbe 的 qf/diel/qm 见结果的 npbe 字段)")
         if e.bcfl not in ("zero", "sdh", "mdh", "focus", "map"):
             msgs.append(f"{w}: bcfl {e.bcfl} 未支持 (现支持 zero、sdh、mdh、focus、map)")
         if e.bcfl == "focus":
@@ -321,15 +402,24 @@ def unsupported_phase1(inp: ApbsInput) -> list:
             msgs.append(f"{w}: chgm {e.chgm} 未支持 (现支持 spl0、spl2、spl4)")
         if e.method == "mg-auto" and e.chgm == "spl2":
             msgs.append(f"{w}: mg-auto + spl2 的分区体积能量尚未实现")
-        if "diel" not in e.usemap and e.srfm not in ("mol", "smol"):
-            msgs.append(f"{w}: srfm {e.srfm} 未支持 (现支持 mol、smol)")
+        if "diel" not in e.usemap and e.srfm not in ("mol", "smol", "spl2", "spl4"):
+            msgs.append(f"{w}: srfm {e.srfm} 未支持 (现支持 mol、smol、spl2、spl4)")
+        if e.srfm in ("spl2", "spl4") and e.swin is None:  # pbeparm.c:237-248 PBEparm_check
+            msgs.append(f"{w}: srfm {e.srfm} 必须给 swin (APBS: SWIN not set)")
         net = sum(qi * ci for qi, ci, _ in e.ions)
         if abs(net) > 1e-12:  # vpbe.c:405-409 同样拒绝
             msgs.append(f"{w}: ion 净电荷 Σcq = {net:g} M ≠ 0, 不满足电中性")
         if e.temp is not None and e.temp != 298.15:
             msgs.append(f"{w}: temp {e.temp} 未支持 (第一批固定 298.15 K)")
-        if e.calcforce != "no":
-            msgs.append(f"{w}: calcforce {e.calcforce} 未支持")
+        if e.calcforce not in ("no", "total", "comps"):
+            msgs.append(f"{w}: calcforce {e.calcforce} 未支持 (现支持 no/total/comps)")
+        elif e.calcforce != "no":  # Phase 4.4 (计划 2026-12-03-jaxpbsa-2-0-calcforce.md)
+            if e.method != "mg-manual":
+                msgs.append(f"{w}: calcforce 目前只支持 mg-manual ({e.method} 的分区力未实现)")
+            if e.chgm not in ("spl2", "spl4"):
+                msgs.append(f"{w}: calcforce + chgm {e.chgm} 未支持 (qf 力只实现 spl2/spl4)")
+            if "charge" in e.usemap:
+                msgs.append(f"{w}: calcforce + usemap charge 未支持")
         if e.calcenergy not in ("no", "total", "comps"):
             msgs.append(f"{w}: calcenergy {e.calcenergy} 未支持 (现支持 no/total/comps)")
         if e.calcenergy == "comps" and e.method == "mg-auto":
@@ -356,6 +446,13 @@ def unsupported_phase1(inp: ApbsInput) -> list:
                     msgs.append(f"{w} write 第 {wr.line} 行: atompot 只支持 flat")
                 if e.method == "mg-dummy":
                     msgs.append(f"{w} write 第 {wr.line} 行: mg-dummy 不求解, 不能 write atompot")
+            elif wr.kind in _DERIVED_WRITES and wr.fmt == "dx":
+                if e.method == "mg-auto":
+                    msgs.append(f"{w} write 第 {wr.line} 行: mg-auto 下 {wr.kind} 未支持")
+                elif e.method == "mg-dummy" and wr.kind in _NEEDS_POT:
+                    msgs.append(f"{w} write 第 {wr.line} 行: mg-dummy 不求解, 不能 write {wr.kind}")
+                elif wr.kind == "sspl" and e.swin is None:
+                    msgs.append(f"{w} write 第 {wr.line} 行: write sspl 需要 swin")
             elif wr.kind not in _PH1_WRITES or wr.fmt != "dx":
                 msgs.append(f"{w} write 第 {wr.line} 行: {wr.kind} {wr.fmt} 未支持")
         for kind in e.usemap:
@@ -363,10 +460,35 @@ def unsupported_phase1(inp: ApbsInput) -> list:
                 msgs.append(f"{w}: usemap {kind} 未支持 (现支持 diel/charge/pot)")
         for kw, ln in e.other:
             msgs.append(f"{w} 第 {ln} 行: {kw} 已识别, 第一批未实现")
+    for a in inp.apolars:
+        w = a.where
+        for need in APOLAR_REQUIRED:
+            if getattr(a, need) is None:
+                msgs.append(f"{w}: 缺 {need} (APOLparm_check 要求全部显式给出)")
+        if a.bconc not in (None, 0.0) and not any(r.kind == "parm" for r in inp.reads):
+            msgs.append(f"{w}: bconc ≠ 0 需要 read parm 提供 WAT OW 与原子 ε (routines.c initAPOL)")
     for p in inp.prints:
-        if p.kind not in ("energy", "elecenergy"):
-            msgs.append(f"PRINT 第 {p.line} 行: {p.kind} 未支持 (第一批只有能量加减)")
+        if p.kind in ("apolenergy",):
+            for _, idx in p.terms:
+                if inp.apolars[idx].calcenergy != "total":
+                    msgs.append(f"PRINT 第 {p.line} 行: APOLAR {idx + 1} 未设置 calcenergy total")
+            continue
+        if p.kind == "apolforce":  # printApolForce (routines.c:3948)
+            cf = {inp.apolars[idx].calcforce for _, idx in p.terms}
+            if "no" in cf:
+                msgs.append(f"PRINT 第 {p.line} 行: 引用的 APOLAR 未设置 calcforce")
+            elif len(cf) > 1:
+                msgs.append(f"PRINT 第 {p.line} 行: 各 APOLAR 的 calcforce 不一致")
+            continue
+        if p.kind not in ("energy", "elecenergy", "force", "elecforce"):
+            msgs.append(f"PRINT 第 {p.line} 行: {p.kind} 未支持 (现支持静电能量与力的加减)")
+        force = p.kind in ("force", "elecforce")
         for _, idx in p.terms:
-            if inp.elecs[idx].calcenergy == "no":
+            if force and inp.elecs[idx].calcforce == "no":
+                msgs.append(f"PRINT 第 {p.line} 行: ELEC {idx + 1} 未设置 calcforce")
+            if not force and inp.elecs[idx].calcenergy == "no":
                 msgs.append(f"PRINT 第 {p.line} 行: ELEC {idx + 1} 未设置 calcenergy")
+        if force and len({inp.elecs[i].calcforce for _, i in p.terms}) > 1:
+            # routines.c printElecForce: "Inconsistent calcforce declarations"
+            msgs.append(f"PRINT 第 {p.line} 行: 各 ELEC 的 calcforce 不一致")
     return msgs

@@ -24,7 +24,11 @@ def apbs_solute_center_radius(coords, radii):
     """(中心, 半径): 中心 = 坐标范围中点 (Valist center), 半径 = max(|x − c| + r) (Vpbe soluteRadius)。"""
     c = jnp.asarray(coords)
     center = 0.5 * (c.min(axis=0) + c.max(axis=0))
-    radius = jnp.max(jnp.linalg.norm(c - center, axis=1) + jnp.asarray(radii))
+    # 安全范数：原子与中心重合（单原子体系必然如此）时 norm 在 0 处的导数是 NaN，会让坐标力全为 NaN
+    # （2026-12-05 3.0 整体收口实测，单离子 sdh）。取值逐位不变，重合处导数取 0（单原子时 |x−c| ≡ 0）。
+    s = jnp.sum((c - center) ** 2, axis=1)
+    dist = jnp.where(s > 0, jnp.sqrt(jnp.where(s > 0, s, 1.0)), 0.0)
+    radius = jnp.max(dist + jnp.asarray(radii))
     return center, radius
 
 
@@ -54,7 +58,8 @@ def sdh_boundary_values(shell_xyz, coords, q, radii, eps_p: float, eps_w: float,
     dip = jnp.sum(d * q[:, None], axis=0)
     outer = d[:, :, None] * d[:, None, :] * q[:, None, None]          # [N,3,3]
     tr = (outer[:, 0, 0] + outer[:, 1, 1] + outer[:, 2, 2]) / 3.0
-    quad = jnp.sum(1.5 * (outer - tr[:, None, None] * jnp.eye(3)), axis=0) / 3.0
+    # eye 跟随输入 dtype：不带 dtype 时 x64 下为 fp64，会把 fp32 路径整体提升（2026-12-05 整体收口）
+    quad = jnp.sum(1.5 * (outer - tr[:, None, None] * jnp.eye(3, dtype=d.dtype)), axis=0) / 3.0
     xr = shell_xyz - center
     dist = jnp.sqrt(jnp.sum(xr * xr, axis=1))
     t0, t1, t2 = _multipole_tensor(dist, kappa, eps_p, eps_w, size)
