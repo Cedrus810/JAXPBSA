@@ -31,8 +31,12 @@ def _char_stable(d2, rad, w, order):
     t = jnp.clip((d - (rad - w)) / (2.0 * w), 0.0, 1.0)
     v = t ** 4 * (35.0 + t * (-84.0 + t * (70.0 - 20.0 * t)))
     v = jnp.clip(v, 0.0, 1.0)
+    # 连乘在 log 空间做（_product_map）：二阶导里有 ṡ²/s²，v 小到 ṡ² 与 s² 都下溢时得 0/0 = NaN。
+    # 2026-12-06 实测：a6 复合物 h 0.8 Å fp32 的 HVP 有 7 个原子行为 NaN，fp64 无（experiments/2026-12-06_paper_a6/diag_nan/）。
+    # v < √tiny（fp32 1.1e-19，fp64 1.5e-154）按 0 计：ε 的变化 ≤ (ε_out − ε_in)·√tiny，低于该精度的舍入。
+    vmin = jnp.sqrt(jnp.finfo(v.dtype).tiny)
     s = jnp.where(band, v, jnp.where(core, 0.0, 1.0))
-    return s, core | (band & (v <= 0.0))
+    return s, core | (band & (v < vmin))
 
 
 def spline_accessibility_stable(coords, radii, grid: GridSpec, swin: float, irad: float,
