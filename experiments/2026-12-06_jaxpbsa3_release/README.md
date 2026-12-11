@@ -43,4 +43,8 @@
 ## 还要用户做的
 
 - 打 tag `v1.3.0`、推送：属于 git 操作。
+
+## 2026-12-07 更正
+
+这里的 1.3.0 wheel/sdist 早于当天的 fp32 spl4 NaN 修复，已挪到 `dist/superseded_1.3.0_pre_nanfix/`。以 `../2026-12-07_paper_r1/release/` 里用最终源码重打的那份为准（sha256 `b276c86e…5caa47`）。
 - 是否发布到 PyPI 或公开存档：由作者定。

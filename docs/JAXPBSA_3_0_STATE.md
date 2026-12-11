@@ -14,7 +14,7 @@
 3. `docs/JAXPBSA_3_0_USAGE.md`：公开 API 用法、能量定义、能力表、限制、基准、总稿 §20 对应
 4. `docs/JAXPBSA_3_0_M00_BASELINE.md`：M00 基线（§4 末有 2026-12-05 更正）
 5. 计划 `docs/superpowers/plans/2026-12-0{4,5,6}-jaxpbsa-3-0-*.md`；证据 `experiments/2026-12-0{4,5,6}_jaxpbsa3_*/README.md`
-6. `.commit_drafts/README.md`：待提交草稿索引（#1–#24，均未执行）
+6. `.commit_drafts/README.md`：待提交草稿索引（#1–#25，均未执行）
 7. `~/.claude/CLAUDE.md`、项目 `CLAUDE.md`；2.0 的现状见 `docs/JAXPBSA_2_0_STATE.md`
 
 ## 1. 现状（按时间）
@@ -44,8 +44,10 @@
 | P1 扩展（2026-12-06） | ✅ | Thole 阻尼；周期 QEq（PME + 高斯近程修正）；QEq + PB 的 dq*/dR 与 HVP（隐式，很慢）；单元格邻居表 | `experiments/2026-12-06_jaxpbsa3_p1_extensions/README.md` |
 | 验证补齐（2026-12-06） | ✅ | 2.0 全套回归 258 passed（同 M00）；变系数制造解经 3.0 `Lowered.solve` 观测阶 2.00（PCG+MG 与 DST）；介电平板对镜像电荷解析解观测阶 1.99、h = 0.125 Å 相对误差 1.0e-4；USAGE §4/§5 过时条目已改 | `experiments/2026-12-06_jaxpbsa3_physics/README.md` |
 | 发布工程（2026-12-06） | ✅（tag 待用户） | 包版本 0.1.0 → **1.3.0**（用户原话："好的 这些玩意儿版本号 你写成1.3.0 不写3.0.0"）；`scipy` 补进依赖；wheel/sdist（92 个源文件 + 数据表）与隔离导入；USAGE §9 依赖矩阵、§10 从 2.0 迁移、§11 本机 CI；本机 CI `scripts/ci_local.sh`：2.0 回归 258 passed、3.0 全套 106 passed / 1 skipped | `experiments/2026-12-06_jaxpbsa3_release/README.md`、`experiments/2026-12-06_ci/summary.txt` |
-| 论文补实验（2026-12-06 起） | 进行中 | 框架 = 论文审阅稿 v0.5 文末 PENDING 清单；计划 `docs/superpowers/plans/2026-12-06-jaxpbsa-3-0-paper-experiments-and-release.md`。V-1 与 5090 重测已完成；a6-1 帧清单已固定（按接触几何，`experiments/2026-12-06_paper_a6/frames.csv`）；其余在冒烟 | `experiments/2026-12-06_paper_s4/`、`experiments/2026-12-06_paper_a6/` |
+| 论文补实验（2026-12-06/07） | ✅（图 1/2/3/5 已画；SI 合并为 A–K；R-1 回放与归档 2026-12-07 完成，`experiments/2026-12-07_paper_r1/README.md`） | 框架 = 论文审阅稿 v0.5 文末 PENDING 清单；计划 `docs/superpowers/plans/2026-12-06-jaxpbsa-3-0-paper-experiments-and-release.md`。V-1 与 5090 重测已完成。a6-1 帧清单已按接触几何固定（`experiments/2026-12-06_paper_a6/frames.csv`）；等时间取帧的第一版有 4 帧与所在副本的分组不符，另存为 `frames_timegrid.csv`。183 冒烟发现并修复了 fp32 spl4 二阶导的 NaN（fp64 逐位不变，`tests/test_v3_surface_fp32.py`）。用户说"都开炮"后在 fulda 和 183 上跑完；审阅稿回填为 v0.6，RESULTS §35。要点：S4 复合物对 APBS 的一致性与配体同一水平；HVP 与差分耗时相近、更准；复合物界面曲率在 h ≥ 0.35 Å 时被网格相位波动淹没；a6 的能量能区分两种接触态，斜率要做相位平均才能区分，曲率不能区分 | `experiments/2026-12-06_paper_s4/`、`experiments/2026-12-06_paper_a6/` |
 | 小尾巴（2026-12-06） | ✅ | `PeriodicQEq.make_energy`（dq*/dR、dq*/dbox、HVP；对差分 3.4e-10 / 3.0e-8）；参考态库仑边界闭式导数 `functional/coulomb_fast.py`：fp64 相对差 ≤ 8.4e-16；S4 复合物 energy+forces 2080 Ti fp32 90.0 → 75.1 ms；**5090 重测 fp64 168 → 114.5 ms、fp32 25.5 → 19.3 ms**，HVP 289 → 245 / 50.9 → 42.4 ms | `experiments/2026-12-06_jaxpbsa3_tails/README.md` |
+| 可微 focusing（2026-12-07/09） | ✅ | `jaxpbsa/functional/focus.py`：两层网格、隐式微分、spl4 光滑能量 ½ρᵀΔu 分区、jvp of jvp 方向二阶导；`tests/test_v3_focus.py` 2 passed。S4 界面 h_f 0.125 Å：斜率 −157.6 ± 1.0、曲率 −165 ± 50（均匀 0.35 Å 配对基线 ±31 / ±456，显存 13.4 对 8.4 GiB）；平滑球一维参考：focusing 0.0625 Å 斜率偏差 0.09%、曲率偏差 8.6%；a6 代表帧斜率区分两种几何（差 58，副本间 SD 10–14），曲率不能（差 −3，副本间 SD 26–54）。论文已回填（§2.6、§3.2、§3.4、Table 5/6、Figure 8、SI E.5）。 | `experiments/2026-12-08_focus_p1/README.md`、`experiments/2026-12-07_interface_focus/README.md`、计划 `docs/superpowers/plans/2026-12-07-interface-curvature-focus.md` |
+| 论文 v0.8 修订 + 折叠蛋白研究（2026-12-11） | 论文 ✅；PB-CV 冒烟 ✅ | 用户原话："然后接下来的 步骤 是 comment（v0.7 审阅待办和可微 PB 研究备忘录） 开干"。待办 `docs/ONLINE_MMPBSA_PAPER_V07_COMMENTS_20261210.md`；v0.7 备份 `docs/archive/*_20261211.md`；SI Table E5/E6 顺序已改；正文 v0.8：单位 kcal/Å（`experiments/2026-12-11_paper_v08/unit_conversion.md`）、引文 [17–21]、第 288 行理由，处理表见待办 §7。研究备忘录 `docs/DIFFERENTIABLE_PB_FOLDED_PROTEIN_RESEARCH.md` 第 1 步图与第 2 步 E/E* 补环、几何、183 溶剂化体系与 PB-CV 进哈密顿量冒烟已完成（`pbcv.py`：PythonForce + CustomCVForce，FD 7 位一致，1.15 ns/day）；CLN025 试验（2026-12-11，`experiments/2026-12-11_cln025_pbcv/README.md`）：1 ns native/extended 无偏置 MD，U_RF 两态不重叠（−422 ± 10 对 −567 ± 20 kcal/mol）；PB 偏置 MD 每步 2.3 ns/day、MTS 每 5 步 10.6 ns/day，均稳定；提速：MG 友好网格 97³（h0.5，值与梯度不变）+ MTS n=10 → 55.6 ns/day；h1.0 49³ + n=10 → 117 ns/day（无偏置 240）；yayoi39 MTS 对照（PBS 38032）：n=1/5/10 各 1 ns 全部稳定；后半段 U_RF n=5、n=10 一致，n=1 高约 15 kcal/mol（约 2σ），且进入 RMSD 1 Å 亚态，单副本无法区分 MTS 误差与采样，准确度未定；下一步多副本 MTS 对照，然后 U_RF umbrella/metaD 与几何 CV 对照 | `experiments/2026-12-11_folded_pb_research/README.md` |
 
 测试：3.0 全套 `tests/test_v3_*.py`。2026-12-06 最近一次整体重跑 **100 passed, 1 skipped**（2313 s，`experiments/2026-12-06_jaxpbsa3_tails/pytest_v3_all.log`）：跳过的是慢测试 `test_qeq_pb_implicit_derivatives`，设 `JAXPBSA_SLOW=1` 才跑，约 20 分钟；它的检查在探针 `probe_qeq_pb_implicit.json` 里已跑通。之后新增的 `tests/test_v3_coulomb_fast.py`、`tests/test_v3_physics.py` 各单独跑过，各 3 passed。181 CPU，`JAX_PLATFORMS=cpu`，fp64。
 
@@ -147,12 +149,16 @@ Claude 自己定、用户可推翻的事项：
 - 1–5：2.0 4.4；6：2.0 5090 证据；7：3.0 设计稿与 M00；8：P0（M01–M09）
 - 9：M12；10：M13；11：M10；12：M11
 - 13：整体收口；14：GPU 基准与 fp32 / OOM 修复；15：参数梯度与默认 MG；16：egg-box；17：ErrorReport
-- 18：Kirkwood；19：伴随状态；20：DST 参考态与批量；21：更多参数梯度；22：P1 扩展；23：小尾巴（周期 QEq 隐式、库仑边界闭式导数）；24：验证补齐（物理测试、2.0 回归、USAGE 订正）
+- 18：Kirkwood；19：伴随状态；20：DST 参考态与批量；21：更多参数梯度；22：P1 扩展；23：小尾巴（周期 QEq 隐式、库仑边界闭式导数）；24：验证补齐（物理测试、2.0 回归、USAGE 订正）；25：1.3.0 发布、论文补实验、fp32 NaN 修复（含 tag v1.3.0）
 
 多份草稿共用的文件（`lower.py`、`api.py`、`envelope.py`、`pb/boundary.py`、`result.py`、`CHANGELOG.md`、`CLAUDE.md`、本文件等），按顺序执行时以当前内容进第一份包含它们的 commit（见索引说明）。
 
 ## 8. 下一步（等用户定）
 
 1. M14–M16（P2，总稿写明不挡 3.0.0 发布）：非局域介电、频率响应、CUDA/分布式。
-2. 提交草稿 #1–#24（需要用户执行或授权 git）。
+2. 提交草稿 #1–#25（需要用户执行或授权 git）。
 3. ~~小尾巴~~（2026-12-06 已做）；~~5090 重测~~（2026-12-06 已做）。
+4. 论文与发行（2026-12-06/07 全部做完）：审阅稿 v0.6 的 PENDING 已全部回填，图 1/2/3/5 已画，SI 已合并为 A–K，R-1 回放与归档已完成。论文正文与 SI 的入口是 `docs/ONLINE_MMPBSA_PAPER_DRAFT.md`、`docs/ONLINE_MMPBSA_PAPER_SI_DRAFT.md`，发行物与归档在 `experiments/2026-12-07_paper_r1/`。等用户处理的事项：
+   - 审阅正文与 SI，包括 §2.6 关于 a6 接触态的那句。它只在副本中位数层面成立，原文没改。
+   - ~~是否继续追复合物界面曲率~~：用户 2026-12-07 "要走这条路，  可以这么干"，已用可微 focusing 做完（见 §1 "可微 focusing" 行）。
+   - tag `v1.3.0` 和推送（git）；tar.gz 和 wheel 是否入库或公开存档。

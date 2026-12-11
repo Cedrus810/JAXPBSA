@@ -2,6 +2,14 @@
 
 对应两份 code review 的回应 + 后续实测。所有性能数字见 [RESULTS.md](./RESULTS.md)。
 
+## 2026-12-07/09 · 可微 focusing 与界面导数（用户原话 2026-12-07："要走这条路，  可以这么干"）
+
+- **新增** `jaxpbsa/functional/focus.py`：`make_focus_energy`（两层网格；细层边界 = 粗层解在固定壳层节点上的三线性插值；每态能量 ½h_f³Σρ_f,in u_f + ½h_c³Σρ_c,out u_c，spl4 B 样条映射；全部经隐式微分）、`directional_derivatives`（jvp of jvp）、`atoms_near_box`。细层表面按原子分块累加 log 积，计入中心在盒外、球伸进盒内的原子。现有 2.0/3.0 路径不变。`tests/test_v3_focus.py`（细层 = 粗层时与单网格逐位相同；方向一阶/二阶导对差分 ≤ 2e-7 / 4e-5，容差 = 实测 × 10）。
+- **实测**（`experiments/2026-12-07_interface_focus/`、`experiments/2026-12-08_focus_p1/`）：APBS 式分区能量（三线性取点）对坐标只有 C⁰，不能求曲率（P0b）；S4 界面 h_f 0.125 Å 曲率相位 SD 50（配对均匀 0.35 Å 为 456），波动由细层决定（h_c 0.5 → 0.35 不变）；平滑球一维参考下 focusing 0.125 Å（2.4 GiB）的能量/斜率误差比均匀 0.1875 Å（8.4 GiB）小一个数量级以上；a6 代表帧斜率区分接触几何、曲率不能。
+- **论文**：正文 §2.6、§3.2、§3.4、Table 5/6、Figure 8（`scripts/build_paper_fig_focus.py` → `docs/paper_assets/v07_fig6_focus.*`），SI E.5。
+- **单网格基线（2026-12-09 晚）**：`make_single_grid_energy`（与 focusing 同一能量定义，每态一次求解），作 focusing 的成本基线；`tests/test_v3_focus.py` 增至 3 项。`scripts/build_paper_fig_focus.py` 加 `--data-root`；focusing 归档 v2（含解压后可执行命令）。
+- **权限**：新建 `.claude/settings.local.json`（放行对 fulda、183 的 ssh；用户 2026-12-09 要求），加入 `.gitignore`。
+
 ## 1.3.0 发布说明（2026-12-06，包版本号 0.1.0 → 1.3.0，内容为 JAXPBSA 3.0 设计稿的发布范围；用户原话（2026-12-06）："好的 这些玩意儿版本号 你写成1.3.0 不写3.0.0"；tag `v1.3.0`，2026-12-06 打在 `aa6ccd8` 并已推送）
 
 - **新增（可微静电学库）**：`jaxpbsa.engine`（`Engine`/`Grid`/`pb_model`/`System`，nm/e/kJ/mol）；Poisson/LPB/NPB 的能量 U = ΔJ* − ΔW_out，包络力，隐式微分（前向、反向），约化 HVP；模型参数梯度（ε_in、ε_out、盐、w、离子半径、线性 PB 温度、NPB 浓度）；状态码与可靠性报告（`hvp_report`、`energy_grad_report`、`error_report`、`eggbox_report`、`precision`）；响应算符、参数路径与反演；粒子静电（Ewald、PME、晶胞导数）；QEq 与诱导偶极（含 Thole、周期 QEq、QEq + PB）。
@@ -10,6 +18,11 @@
 - **迁移与测试**：USAGE §10（从 2.0 迁移）、§11（本机 CI `scripts/ci_local.sh`）。
 - **性能**（RTX 5090，S4 复合物 161×161×193）：energy+forces fp64 114.5 ms / fp32 19.3 ms，HVP 245 / 42.4 ms。
 - **已知限制**：USAGE §4；不做的 P2（M14–M16）。
+- **论文补实验（2026-12-06）**：S4 两帧（APBS 复合物对拍、多步长差分、网格 × 相位、HVP 成本）、a6 18 帧（同帧新旧能量、斜率与曲率、相位波动），审阅稿回填为 v0.6，RESULTS §35。`scripts/apbs_compare.py` 新增 `s4complex` 算例与 `APBS_COMPARE_OUT`，现有算例的行为不变。
+- **论文图 1、2、3、5（2026-12-06/07）**：新增 `scripts/build_paper_figs_v06.py`，生成 `docs/paper_assets/v06_fig{1_framework,2_pb,3_s4,5_a6}.*`（PDF、PNG，附图源 CSV），风格与 `build_paper_assets.py` 一致。图 1 是框架示意图；图 2A 的 APBS 各项数值转录自 Table 1，只有复合物两行直接读 S4-1 报告。四张图都已插入审阅稿，图注已补全。用户原话："可以画图"、"继续作图  合并SI"。
+- **R-1 回放与归档（2026-12-07）**：用最终源码重新打 1.3.0 wheel。之前那份早于 fp32 修复，已挪为 superseded。在 183 上只从 wheel 导入，回放 6 个短流程：APBS 配体对拍、配体差分、网格 × 相位、HVP、a6 三帧、画图，与正式结果相同或只差舍入（≤ 6e-13），图源 CSV 逐字节相同。归档 208 个文件、4.2 MB，附 sha256 清单。审阅稿和 SI 里 R-1 的 PENDING 已回填。证据 `experiments/2026-12-07_paper_r1/README.md`。用户原话："R1 可以做"。
+- **SI 合并（2026-12-07）**：`docs/ONLINE_MMPBSA_PAPER_SI_DRAFT.md` 改写为 v0.6，按正文引用分为 SI A–K，用英文。v0.4 内容全部保留，译入 G/H/I/K，表号按节重排，旧号与新号的对照写在文首说明；v0.4 的图 1、图 2 移入 SI，编为 G1、H1。新增各节数字取自各实验记录，表 C2、E1、E2、F2、F4 已用程序与原始 JSON 逐项核对，表 C2 手算有 3 处偏差，已按计算结果更正。v0.4 原文备份 `docs/archive/ONLINE_MMPBSA_PAPER_SI_DRAFT_v0.4b_20261207.md`。
+- **修复（2026-12-06，论文 a6 冒烟发现）**：3.0 spl4 稳定表面在 fp32 下的二阶导可能是 NaN。log 空间连乘的二阶导里有 ṡ²/s²，面节点落在过渡带最外缘时 s² 先下溢，得到 inf/NaN；a6 复合物 h 0.8 Å fp32 的 HVP 有 7 个原子行为 NaN。改为 v < √tiny 时按 0 计（`functional/surface.py`）。fp64 的 HVP、力、能量修复前后逐位相同；新增 `tests/test_v3_surface_fp32.py`。此前 5090 基准只记录了 fp32 HVP 的用时，没有检查数值是否有限。证据 `experiments/2026-12-06_paper_a6/diag_nan/`。
 
 ## 2026-12-04/05 · JAXPBSA 3.0 P0（M00–M09）与 P1
 

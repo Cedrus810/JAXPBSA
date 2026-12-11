@@ -83,3 +83,25 @@ experiments/**/mpl-cache/
 /apbs-*.tar.gz
 # raw benchmark logs under experiments (whitelist already excludes them, keep JSON records)
 experiments/**/*.log
+
+# Claude Code 本机权限（不入库）
+.claude/settings.local.json
+
+# --- 2026-12-10: 3.0 paper/reproducibility work (user decision) ---
+# 论文草稿新版本（与 2026-11-11 的旧版一样留在本地，不入库）
+docs/archive/ONLINE_MMPBSA_PAPER_DRAFT_v*.md
+docs/archive/ONLINE_MMPBSA_PAPER_SI_DRAFT_v*.md
+# wheel/源码解包快照（等价拷贝，归档 tarball 之外不重复入库）
+experiments/2026-12-06_jaxpbsa3_release/dist/superseded_1.3.0_pre_nanfix/wheel_unpacked/
+experiments/2026-12-07_paper_r1/release/
+# 12-07 paper_r1：只跟踪顶层脚本（archive/entries、archive/outputs 是等价拷贝）
+experiments/2026-12-07_paper_r1/archive/
+# focus 归档目录内的三份等价快照拷贝（只跟踪顶层脚本）
+experiments/2026-12-09_focus_archive/archive/
+experiments/2026-12-09_focus_archive/archive_v2/
+experiments/2026-12-09_focus_archive/unpack_test/
+experiments/2026-12-09_focus_archive/replay/
+.claude/
+.commit_drafts/
+CLAUDE.md
+experiments/**/wheel_unpacked/

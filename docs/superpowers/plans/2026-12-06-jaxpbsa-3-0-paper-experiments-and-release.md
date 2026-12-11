@@ -6,6 +6,10 @@
 清单里的"第 N 组第 M 项"所指的分组计划文件不在 `docs/` 中（只读检索 `docs/*.md`、`docs/superpowers/plans/*.md`、`docs/archive/*.md`），
 下面按清单本身分组：第 1 组 = S4，第 2 组 = a6，第 3 组 = 验证/发布/SI。
 
+## 状态（2026-12-06 晚）
+
+第 1、2 组与 V-1 完成，已回填审阅稿 v0.6（RESULTS §35）；发布工程完成（包版本 1.3.0，tag 待用户）；图 1、2、3、5 已画（`scripts/build_paper_figs_v06.py`）；SI 已于 2026-12-07 合并为 A–K。R-1 回放与归档 2026-12-07 完成（`experiments/2026-12-07_paper_r1/README.md`）。a6 选帧规则按正文改为"按接触几何"（见 `experiments/2026-12-06_paper_a6/README.md`）。
+
 ## 0. 已经有数据的 PENDING（2026-12-06 本窗口）
 
 | 标记 | 状态 | 证据 |
