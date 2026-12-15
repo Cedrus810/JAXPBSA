@@ -93,3 +93,36 @@
 - 三条 1 ns 全部稳定：值都有限，求解 status 全 0。发夹都没有打开（RMSD ≤ 2.02 Å）。
 - n = 5 与 n = 10 在后半段一致。n = 1 比它们高约 15 kcal/mol，按块 SE 合成约 2σ。同时 n = 1 的 RMSD 均值是 1.03 Å，另两条是 0.5 Å，说明 n = 1 这条轨迹进入了另一个构象亚态。
 - 每种设置只有一条 1 ns 轨迹，无法区分这是 MTS 误差还是采样差异。**准确度未定**。要定下来，需要每种设置跑多条独立副本，或者改用"约束在 native 附近"的设计（代码未写）。
+
+## MTS 多副本（yayoi31 RTX 4080 SUPER，PBS 38041，2026-12-11 22:44 – 12-12 01:55）
+
+- 脚本 `mtsrep_yayoi31.pbs.zsh`：n = 1 与 n = 10 各 4 副本 × 1 ns，8 个进程共用一卡。每个副本目录 `rep_K/` 放一份 `cln025.py` 原样拷贝，`prep/md/pdb_raw` 用符号链接共享。
+- **只完成 4/8**。另外 4 条（rep_1 n10、rep_2 n1、rep_4 n1、rep_4 n10）都在开跑后 1 分钟内出 NaN：OpenMM 报 "Particle coordinate is NaN"，或者在 RMSD 的 SVD 处失败（坐标已是 NaN）。日志里没有其他报错。出事的 n = 1 和 n = 10 各两条，起始状态相同，所以与 MTS 无关。原因未定。
+- 183 复现尝试（`nan_smoke_183/`，2026-12-12）：同样 8 进程同卡（2080 Ti），各 2000 步，8/8 正常完成，没有复现。同日在 `pbcv.pb_compute` 加了诊断：PB 返回非有限值或 |F| > 1e5 kJ/mol/nm 时打印求解状态与坐标信息，只记录、不拦截。
+
+### n = 1 对 n = 10（每种 3 副本：yayoi39 一条 + yayoi31 两条；同一哈密顿量、同一起点；后半段 500–1000 ps）
+
+| 副本 | n = 1：U_RF (kcal/mol) / RMSD (Å) | n = 10：U_RF / RMSD |
+|---|---|---|
+| yayoi39 | −449.6 / 1.03 | −465.5 / 0.51 |
+| yayoi31 rep_1 / rep_2 | −443.6 / 0.51 | −458.7 / 0.51 |
+| yayoi31 rep_3 | −484.9 / 0.72 | −476.2 / 0.62 |
+| 副本均值 ± SE | −459.4 ± 12.9 | −466.8 ± 5.1 |
+
+- 差值 n1 − n10 = 7.4 ± 13.9 kcal/mol（0.5σ），**未测出 MTS 偏差**。n = 1 自身的副本就在 −485 到 −444 之间，上一节看到的 15 kcal/mol 差别来自采样。
+- 分辨率只有 1σ ≈ 14 kcal/mol（3 副本 × 0.5 ns）。
+
+## Well-tempered metaD 冒烟（181，2026-12-12）
+
+用户 2026-12-12 原话："可以 你先181冒烟"。
+
+- 新子命令 `cln025.py metad --cv {urf,rmsd}`：OpenMM `app.Metadynamics`。
+  - urf：CV 为 `PythonForce(pbcv.pb_compute)`，即 PB 的 U_RF，取相对 native 均值的差。范围 [−1200, 400] kJ/mol，σ = 20 kJ/mol。
+  - rmsd（对照）：CV 为 `RMSDForce`，即对 5AWL 的 Cα RMSD。范围 [0, 1.2] nm，σ = 0.03 nm。
+  - 共同设置：340 K，偏置因子 8，高斯高 1 kJ/mol，每 1 ps 沉积一次；97³ 网格。Metadynamics 的偏置力改放在力组 1，MTSLangevin 每外步（20 fs，n = 10）算一次。起点为 native 无偏置 1 ns 末态。
+  - 每 1 ps 记录 CV、偏置能、Cα RMSD、Cα1–Cα10 和肽坐标。按块写出 chunk_*.npy、traj.json、state.chk、free_energy.npy；偏置写在 bias/。
+- 冒烟输出在 `metad/{urf,rmsd}_n10_rep0/`，日志 `metad/smoke181_*.log`：
+  - 两个 CV 各跑 20 ps 正常；RMSD 那条的 CV 值（0.058 nm）与自算 Cα RMSD（0.58 Å）一致。
+  - urf 续跑 20 → 30 ps：从 checkpoint 接上，上一进程的偏置文件被读回，偏置能连续（第 30 ps 为 5.0 kJ/mol）。
+  - PB 求解 status 全为 0，诊断没有触发。
+  - 速度（181 2080 Ti，单进程）：urf 18–24 ns/day，rmsd 110–210 ns/day。Metadynamics 每次沉积和记录都要额外求一次 CV，所以 PB 调用比纯 MD 多约 20%。

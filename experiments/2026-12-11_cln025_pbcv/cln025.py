@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+os.environ.setdefault("XLA_FLAGS", "--xla_gpu_autotune_level=0")
 import numpy as np  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -303,6 +304,87 @@ def mts(a):
     print("first/last", traj[0], traj[-1], flush=True)
 
 
+# ------------------------------------------------------------------ metadynamics
+def metad(a):
+    """Well-tempered metaD（2026-12-12，用户："可以 你先181冒烟"）。CV = U_RF（PB，PythonForce）或 Cα RMSD（RMSDForce，对照）。
+    偏置力（Metadynamics 内部的 CustomCVForce）放在力组 1；MTSLangevin 每外步算一次，其余力每外步 nsub 次。
+    起点 = native 无偏置 1 ns 末态。每 1 ps：记录 CV、偏置能、肽坐标；每块落盘（chunk_*.npy、traj.json、state.chk），
+    偏置由 Metadynamics 写进 bias/（续跑时按"其他进程"的偏置读回，总偏置不变）。"""
+    import openmm as mm
+    import openmm.app as app
+    import openmm.unit as u
+    import pbcv
+    out = HERE / "metad" / f"{a.cv}_n{a.nsub}_rep{a.rep}"
+    (out / "bias").mkdir(parents=True, exist_ok=True)
+    prm, crd, sysm, npep = load_system("native")
+    for f in sysm.getForces():
+        f.setForceGroup(0)
+    sysm.addForce(mm.MonteCarloBarostat(1 * u.bar, TEMP_K * u.kelvin))
+    q, rad, dq, ca = peptide_params(prm, sysm, npep)
+    log = {"calls": 0, "seconds": 0.0, "last_info": None}
+    if a.cv == "urf":
+        cv, _ = make_cv(prm, sysm, npep)
+        offset = float(np.mean([x["urf"] for x in json.loads((HERE / "md/native/cv.json").read_text())["rows"]]))
+        pbcv._ACTIVE.clear()
+        pbcv._ACTIVE.update(cvf=cv, name="urf", nprot=npep, log=log, offset=offset)
+        var = app.BiasVariable(mm.PythonForce(pbcv.pb_compute), -1200.0, 400.0, a.width or 20.0, False)
+        cv_unit = "kJ/mol relative to native mean U_RF"
+    else:
+        offset = 0.0
+        nat = native_ca() * 0.1
+        ref = np.zeros((sysm.getNumParticles(), 3))
+        ref[ca] = nat
+        var = app.BiasVariable(mm.RMSDForce(ref * u.nanometer, [int(i) for i in ca]), 0.0, 1.2, a.width or 0.03, False)
+        cv_unit = "nm"
+    dt_outer = DT_FS * a.nsub
+    freq = max(1, int(round(1.0 / (dt_outer * 1e-3))))            # one Gaussian per ps
+    steps_chunk = freq * a.chunk_ps
+    meta = app.Metadynamics(sysm, [var], TEMP_K * u.kelvin, a.bias_factor, a.height * u.kilojoule_per_mole, freq,
+                            saveFrequency=steps_chunk, biasDir=str(out / "bias"))
+    meta._force.setForceGroup(1)
+    if a.nsub == 1:
+        integ = mm.LangevinMiddleIntegrator(TEMP_K * u.kelvin, 1 / u.picosecond, DT_FS * u.femtosecond)
+    else:
+        integ = mm.MTSLangevinIntegrator(TEMP_K * u.kelvin, 1 / u.picosecond, dt_outer * u.femtosecond, [(1, 1), (0, a.nsub)])
+    sim = app.Simulation(prm.topology, sysm, integ, mm.Platform.getPlatformByName("CUDA"), {"Precision": "mixed"})
+    chk = out / "state.chk"
+    trajf = out / "traj.json"
+    traj = json.loads(trajf.read_text())["traj"] if trajf.exists() and chk.exists() else []
+    if traj:
+        sim.loadCheckpoint(str(chk))
+    else:
+        st0 = mm.XmlSerializer.deserialize((HERE / "md/native/state.xml").read_text())
+        sim.context.setPeriodicBoxVectors(*st0.getPeriodicBoxVectors())
+        sim.context.setPositions(st0.getPositions())
+        sim.context.setVelocities(st0.getVelocities())
+    nat_ca = native_ca()
+    n_chunks = int(round(a.ns * 1000 / a.chunk_ps))
+    for c in range(len(traj) // a.chunk_ps, n_chunks):
+        t0 = time.time()
+        frames = []
+        for _ in range(a.chunk_ps):
+            meta.step(sim, freq)
+            st = sim.context.getState(getPositions=True, getEnergy=True, groups={1})
+            x = st.getPositions(asNumpy=True).value_in_unit(u.angstrom)[:npep]
+            frames.append(x.astype(np.float32))
+            s = float(meta.getCollectiveVariables(sim)[0])
+            traj.append(dict(ps=len(traj) + 1, cv=s + offset if a.cv == "urf" else s,
+                             bias=st.getPotentialEnergy().value_in_unit(u.kilojoule_per_mole),
+                             rmsd_ca=kabsch_rmsd(x[ca], nat_ca), ca1_ca10=float(np.linalg.norm(x[ca[0]] - x[ca[-1]])),
+                             pb_status=int(log["last_info"]["coarse_solvent"]["status"]) if log["last_info"] else None))
+        np.save(out / f"chunk_{c:04d}.npy", np.asarray(frames))
+        sim.saveCheckpoint(str(chk))
+        wall = time.time() - t0
+        json.dump(dict(cv=a.cv, cv_unit=cv_unit, offset=offset, nsub=a.nsub, dt_outer_fs=dt_outer, height_kJ=a.height,
+                       bias_factor=a.bias_factor, width=a.width or (20.0 if a.cv == "urf" else 0.03), freq_outer=freq,
+                       temperature_K=TEMP_K, grid=GRID_CHOICE, host=platform.node(), pb_calls=log["calls"],
+                       pb_seconds=log["seconds"], traj=traj), open(trajf, "w"))
+        np.save(out / "free_energy.npy", np.asarray(meta.getFreeEnergy().value_in_unit(u.kilojoule_per_mole)))
+        print(json.dumps({"cv": a.cv, "chunk": c, "ps": len(traj), "ns_per_day": round(a.chunk_ps * 1e-3 / (wall / 86400), 1),
+                          "cv_last": traj[-1]["cv"], "rmsd_last": round(traj[-1]["rmsd_ca"], 2),
+                          "rmsd_max_chunk": round(max(t["rmsd_ca"] for t in traj[-a.chunk_ps:]), 2)}), flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -316,16 +398,26 @@ def main():
     p.add_argument("--nsub", type=int, default=5)
     p.add_argument("--steps", type=int, default=5000, help="inner 2 fs steps")
     p.add_argument("--grid", choices=("ref", "h05n97", "h10n49"), default="ref")
+    p = sp.add_parser("metad")
+    p.add_argument("--cv", choices=("urf", "rmsd"), required=True)
+    p.add_argument("--nsub", type=int, default=10)
+    p.add_argument("--ns", type=float, default=100.0)
+    p.add_argument("--chunk-ps", type=int, default=100)
+    p.add_argument("--rep", type=int, default=1)
+    p.add_argument("--height", type=float, default=1.0, help="kJ/mol")
+    p.add_argument("--bias-factor", type=float, default=8.0)
+    p.add_argument("--width", type=float, default=None, help="urf: kJ/mol (default 20); rmsd: nm (default 0.03)")
+    p.add_argument("--grid", choices=("ref", "h05n97", "h10n49"), default="h05n97")
     a = ap.parse_args()
     global GRID_CHOICE
     GRID_CHOICE = getattr(a, "grid", "ref")
-    if a.cmd in ("analyze", "mts"):
+    if a.cmd in ("analyze", "mts", "metad"):
         import jax
         jax.config.update("jax_enable_x64", True)
         sys.path.insert(0, str(HERE.parents[1]))
     else:
         sys.path.insert(0, str(HERE.parents[1]))
-    {"prep": prep, "md": md, "analyze": analyze, "mts": mts}[a.cmd](a)
+    {"prep": prep, "md": md, "analyze": analyze, "mts": mts, "metad": metad}[a.cmd](a)
 
 
 if __name__ == "__main__":
