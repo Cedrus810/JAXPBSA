@@ -35,8 +35,7 @@ def make_hvp(model: PBModel, grid: GridSpec, r_max: float, cfg: SolveConfig,
     """
     if not model.capabilities()["hvp"]:
         raise ValueError(f"模型不支持 HVP（光滑阶 {model.smoothness_order()} < 2）：{model.model_id()}")
-    if reference_boundary not in ("zero", "coulomb"):
-        raise ValueError(f'reference_boundary 必须是 "zero" 或 "coulomb"，得到 {reference_boundary!r}')
+    model.check_reference_boundary(reference_boundary)
     Ls = lower(model, grid, r_max)
     Lr = lower(model.reference(reference_boundary), grid, r_max)
 
@@ -61,7 +60,7 @@ def make_hvp(model: PBModel, grid: GridSpec, r_max: float, cfg: SolveConfig,
         rs = implicit_solve(Ls, fs, cfg, tangent_tol)
         rr = implicit_solve(Lr, fr, cfg, tangent_tol)
         ok = rs.grad_valid & rr.grad_valid & finite_inputs(c, q, r)
-        return jax.grad(delta_j, argnums=0)(x, rs.u, rr.u), rs.u, rr.u, fs, fr, ok
+        return jax.grad(delta_j, argnums=0)(x, rs.u, rr.u), rs.u, rr.u, fs, fr, ok, rs.status, rr.status
 
     def tangent_relres(L, u, du, f, df):
         m = L.mask
@@ -71,9 +70,10 @@ def make_hvp(model: PBModel, grid: GridSpec, r_max: float, cfg: SolveConfig,
         return jnp.linalg.norm(tot * m) / jnp.linalg.norm(ref * m)
 
     def one_diag(x, t):
-        (g, us, ur, fs, fr, ok), (hv, dus, dur, dfs, dfr, _) = jax.jvp(envelope_grad_states, (x,), (t,))
+        (g, us, ur, fs, fr, ok, ss, sr), (hv, dus, dur, dfs, dfr, *_) = jax.jvp(envelope_grad_states, (x,), (t,))
         return hv, {"tangent_relres_solvent": tangent_relres(Ls, us, dus, fs, dfs),
-                    "tangent_relres_ref": tangent_relres(Lr, ur, dur, fr, dfr), "forward_valid": ok}
+                    "tangent_relres_ref": tangent_relres(Lr, ur, dur, fr, dfr), "forward_valid": ok,
+                    "status_solvent": ss, "status_ref": sr}     # 第二阶段 T1.3：供失败阶段
 
     run = one_diag if diagnostics else one
 

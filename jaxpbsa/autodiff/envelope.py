@@ -17,7 +17,7 @@ import jax
 import jax.numpy as jnp
 
 from ..constants import KT_TO_KCAL
-from ..engine.result import finite_inputs, with_input_check
+from ..engine.result import finite_inputs, outputs_finite, with_input_check
 from ..functional.lower import lower
 from ..functional.model import LinearSalt, PBModel
 from ..pb.grid import GridSpec
@@ -32,8 +32,7 @@ def make_energy_force(model: PBModel, grid: GridSpec, r_max: float, cfg: SolveCo
     ``dE_dradii``（kcal/mol/Å）、``status_solvent``/``status_ref``、``relres_*``、``grad_valid``。
     求解失败时 ``grad_valid=False``，数值照常返回（不抛异常）。
     """
-    if reference_boundary not in ("zero", "coulomb"):
-        raise ValueError(f'reference_boundary 必须是 "zero" 或 "coulomb"，得到 {reference_boundary!r}')
+    model.check_reference_boundary(reference_boundary)
     Ls = lower(model, grid, r_max)
     Lr = lower(model.reference(reference_boundary), grid, r_max)
 
@@ -62,7 +61,8 @@ def make_energy_force(model: PBModel, grid: GridSpec, r_max: float, cfg: SolveCo
                 "status_solvent": with_input_check(rs.status, ok), "status_ref": with_input_check(rr.status, ok),
                 "relres_solvent": rs.relative_residual, "relres_ref": rr.relative_residual,
                 "iters_solvent": rs.iterations, "iters_ref": rr.iterations,
-                "grad_valid": rs.grad_valid & rr.grad_valid & ok}
+                # 输出有限性（第二阶段 T0.4；pb_coupling 等直接用本函数）
+                "grad_valid": rs.grad_valid & rr.grad_valid & ok & outputs_finite(e, gc, gq, gr)}
 
     return fn
 
@@ -94,8 +94,7 @@ def make_param_grad(model: PBModel, grid: GridSpec, r_max: float, cfg: SolveConf
     U = ΔJ* − ΔW_out 在固定两态解处对参数求偏导（包络定理；与力同一份解，每次 2 次求解）。
     参考态的 ε、w、离子半径随溶剂态一起变（参考态 ε = ε_in）。
     """
-    if reference_boundary not in ("zero", "coulomb"):
-        raise ValueError(f'reference_boundary 必须是 "zero" 或 "coulomb"，得到 {reference_boundary!r}')
+    model.check_reference_boundary(reference_boundary)
     Ls = lower(model, grid, r_max)
     Lr = lower(model.reference(reference_boundary), grid, r_max)
     salt = isinstance(model.electrolyte, LinearSalt)
@@ -118,7 +117,7 @@ def make_param_grad(model: PBModel, grid: GridSpec, r_max: float, cfg: SolveConf
               "swin": jnp.asarray(model.swin, dt), "irad": jnp.asarray(model.ion_radius, dt)}
         if salt:
             th["I"] = jnp.asarray(model.ionic_strength_M(), dt)
-            th["T"] = jnp.asarray(298.15, dt)
+            th["T"] = jnp.asarray(model.temperature_K, dt)   # 审查 C1（2026-12-16）：曾写死 298.15
         if npb:
             th["conc"] = jnp.asarray(model.electrolyte.conc_M, dt)
         e, g = jax.value_and_grad(delta_j)(th, coords, q, radii,

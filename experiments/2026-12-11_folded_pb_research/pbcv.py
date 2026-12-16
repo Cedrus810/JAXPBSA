@@ -34,17 +34,20 @@ import time
 from pathlib import Path
 
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+os.environ.setdefault("XLA_FLAGS", "--xla_gpu_autotune_level=0")
 import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
+jax.config.update("jax_default_matmul_precision", "highest")
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT))
 import openmm as mm  # noqa: E402
 import openmm.app as app  # noqa: E402
 import openmm.unit as u  # noqa: E402
+from jaxpbsa.autodiff.envelope import make_energy_force  # noqa: E402
 from jaxpbsa.functional.focus import make_single_grid_energy  # noqa: E402
 from jaxpbsa.functional.model import LinearSalt, PBModel  # noqa: E402
 from jaxpbsa.openmm_io import assign_radii, extract_nonbonded  # noqa: E402
@@ -102,6 +105,7 @@ class PBCV:
         self.grid = GridSpec(tuple(g.origin), tuple(g.shape), g.h)
         self.center = np.asarray(g.origin) + 0.5 * (np.asarray(g.shape) - 1) * g.h
         cfg = SolveConfig(tol=tol, max_iter=20000, use_mg=True)
+        ef = make_energy_force(MODEL, self.grid, float(rad.max()), cfg, reference_boundary="coulomb")
         E = make_single_grid_energy(MODEL, self.grid, float(rad.max()), cfg, with_info=True)
         qj, rj, dqj = (jnp.asarray(x, dtype) for x in (q, rad, dq))
         cen = jnp.asarray(self.center, dtype)
@@ -109,9 +113,22 @@ class PBCV:
         def place(x):
             return x - jnp.mean(x, axis=0) + cen
 
-        def urf(x):
-            e, info = E(place(x), qj, rj)
-            return e * KJ, info
+        @jax.jit
+        def urf_vg(x):
+            # 包络定理（2 次前向求解，无伴随 PCG）：能量 U = ΔJ* − ΔW_out（与论文 §2.3 一致），
+            # place(x) = x − mean(x) + cen 的 VJP 即减去力均值（总力为零）。
+            out = ef(place(x), qj, rj)
+            e = out["energy_kcal_mol"] * KJ
+            g_placed = -out["force_kcal_mol_A"] * KJ
+            g = g_placed - jnp.mean(g_placed, axis=0)
+            info = {
+                "coarse_solvent": {"status": out["status_solvent"], "relres": out["relres_solvent"],
+                                   "iters": out["iters_solvent"]},
+                "coarse_ref": {"status": out["status_ref"], "relres": out["relres_ref"],
+                               "iters": out["iters_ref"]},
+                "grad_valid": out["grad_valid"],
+            }
+            return (e, info), g
 
         def chi(x):
             def eq(qq):
@@ -119,7 +136,7 @@ class PBCV:
             _, d = jax.jvp(eq, (qj,), (dqj,))
             return d * KJ, {}
 
-        self.fns = {name: jax.jit(jax.value_and_grad(f, has_aux=True)) for name, f in (("urf", urf), ("chi", chi))}
+        self.fns = {"urf": urf_vg, "chi": jax.jit(jax.value_and_grad(chi, has_aux=True))}
 
     def __call__(self, name, pos_A):
         (s, info), g = self.fns[name](jnp.asarray(pos_A, self.dtype))
@@ -142,6 +159,51 @@ def pb_compute(state):
     log["calls"] += 1
     log["seconds"] += time.perf_counter() - t
     log["last_info"] = info
+    # 诊断（2026-12-12/13）：区分 NaN 与 Inf，只记录不拦截
+    fin = np.isfinite(f)
+    fmax = float(np.abs(f[fin]).max()) if fin.any() else None
+    if not (np.isfinite(s) and fin.all() and fmax < 1e5):          # 非有限或 > 1e5 kJ/mol/nm 的力都记一笔
+        x = pos[:a["nprot"]]
+        print(json.dumps({"pb_nonfinite": True, "call": log["calls"], "s_finite": bool(np.isfinite(s)),
+                          "n_nonfinite_force_atoms": int((~fin.all(1)).sum()),
+                          "n_nan": int(np.isnan(f).sum()), "n_inf": int(np.isinf(f).sum()),
+                          "fmax_finite_kJ_nm": fmax,
+                          "positions_finite": bool(np.isfinite(x).all()),
+                          "extent_A": (10 * (x.max(0) - x.min(0))).tolist() if np.isfinite(x).all() else None,
+                          "info": info}), file=sys.stderr, flush=True)
+    return s, f
+
+
+_GUARD = {}
+
+
+def pb_compute_guarded(state):
+    """pb_compute 的带失败策略版本（2026-12-16 第一阶段任务 6）：用 jaxpbsa.md.GuardedEvaluator 包住 cvf，
+    失败步默认沿用上一次有效的 s 与力（policy 由 _ACTIVE["guard_policy"] 给，缺省 "hold"），不再把 inf 力送入积分器。
+    计数写进 log["n_invalid"]、log["n_held"]。原 pb_compute 不变（已有实验可复现）。用法：PythonForce(pbcv.pb_compute_guarded)。"""
+    from jaxpbsa.md import GuardedEvaluator
+    a = _ACTIVE
+    # 复用键 = 本 context 的 log 字典（make_context 每次新建）+ cvf + name + policy；
+    # 此前只看 cvf，换 context 后 hold 会沿用上一个 context 的有效值（第二阶段 T0.7，2026-12-16）
+    key = (id(a.get("log")), id(a.get("cvf")), a.get("name"), a.get("guard_policy", "hold"))
+    if _GUARD.get("key") != key or _GUARD.get("log") is not a.get("log"):
+        _GUARD.update(key=key, log=a.get("log"), g=GuardedEvaluator(lambda x: a["cvf"](a["name"], x),
+                                                                    policy=a.get("guard_policy", "hold")))
+    g = _GUARD["g"]
+    t = time.perf_counter()
+    pos = state.getPositions(asNumpy=True).value_in_unit(u.nanometer)
+    s, grad, ok = g(pos[:a["nprot"]] * 10.0)
+    s -= a["offset"]
+    f = np.zeros((pos.shape[0], 3))
+    f[:a["nprot"]] = -grad * 10.0                  # kJ/mol/Å -> kJ/mol/nm
+    log = a["log"]
+    log["calls"] += 1
+    log["seconds"] += time.perf_counter() - t
+    log["n_invalid"], log["n_held"] = g.n_invalid, g.n_held
+    if not ok:
+        print(json.dumps({"pb_invalid_guarded": True, "call": log["calls"], "policy": g.policy,
+                          "info": {k: (v if isinstance(v, (int, float, bool, str)) else str(v))
+                                   for k, v in (g.last_invalid_info or {}).items()}}), file=sys.stderr, flush=True)
     return s, f
 
 
