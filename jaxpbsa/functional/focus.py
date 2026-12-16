@@ -117,6 +117,8 @@ def make_focus_energy(model: PBModel, coarse: GridSpec, fine: GridSpec, r_max: f
     所以 "in" 原子必须都在 ``fine_atoms`` 里（调用方保证：cutoff ≥ 0）。
     ``with_info=True`` 时返回 (ΔE, info)：各层求解状态、残差、迭代数与 "in" 原子数。
     """
+    if model.temperature_K != 298.15:
+        raise ValueError("focusing 的能量写法尚未贯通温度（2026-12-16 第一阶段任务 7 只贯通 Lowered）")
     if model.chgm != "spl4" or model.srfm != "spl4" or model.nonlinear:
         raise ValueError("focusing 目前只实现线性 PB、spl4 电荷 + spl4 表面")
     if reference_boundary not in ("zero", "coulomb"):
@@ -176,6 +178,8 @@ def make_single_grid_energy(model: PBModel, grid: GridSpec, r_max: float, cfg: S
     （``tests/test_v3_focus.py``）；后者每态要解两次（粗层 + 与之重合的细层）。
     ``with_info=True`` 时 info 的键与 ``make_focus_energy`` 同形（``coarse_*``；``n_inside`` = 全部原子数）。
     """
+    if model.temperature_K != 298.15:
+        raise ValueError("focusing 的能量写法尚未贯通温度（2026-12-16 第一阶段任务 7 只贯通 Lowered）")
     if model.chgm != "spl4" or model.srfm != "spl4" or model.nonlinear:
         raise ValueError("目前只实现线性 PB、spl4 电荷 + spl4 表面")
     states = [(m, lower(m, grid, r_max)) for m in (model, model.reference(reference_boundary))]

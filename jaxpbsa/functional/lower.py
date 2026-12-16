@@ -15,9 +15,10 @@ import numpy as np
 
 from ..constants import BJERRUM_VAC, debye_kappa2
 
-from ..pb.boundary import apbs_solute_center_radius, mdh_boundary_values, sdh_boundary_values
+from ..pb.boundary import _multipole_tensor, apbs_solute_center_radius, mdh_boundary_values, sdh_boundary_values
 from ..pb.charges import assign_density_bspline_vectorized, source_term
 from ..pb.grid import GridSpec
+from ..pb.multigrid import build_levels, make_preconditioner
 from ..pb.nonlinear_ions import npbe_newton_ions
 from .coulomb_fast import coulomb_sum, make_exterior
 from ..pb.operator import (coulomb_boundary_values, dh_boundary_values, interior_mask,
@@ -44,6 +45,10 @@ class Lowered:
     ion_q: tuple
     ion_s: tuple
     _faces: tuple = ()
+    # 2026-12-16 第一阶段任务 7：t = T/298.15。u = eφ/kT_T，源项 b_T = 4π l_B(T) ρ = b₂₉₈/t，度量 c_T = c₂₉₈·t（kT_T 单位），
+    # 换成 kT₂₉₈ 再乘 t；所以 energy = c₂₉₈·t²·S，边界值 ∝ l_B(T) 除以 t，盒外场能（kT₂₉₈）对 g 二次、乘 t²。
+    # 线性 PB 下这些因子相消，T 只经 κ²(T) 进入（与 with_params 的 dE/dT 一致）；t = 1 时全部为乘除 1.0，逐位不变。
+    t_scale: object = 1.0
 
     # ---- x → 离散场 -------------------------------------------------------------------------
     def _shell_field(self, values, dt):
@@ -51,7 +56,10 @@ class Lowered:
         return jnp.zeros(n, dt).reshape(-1).at[self.shell_flat].set(values).reshape(n)
 
     def boundary_values(self, points, coords, q, radii):
-        """边界模型在任意点 [S,3] 上的值（kT/e）；``boundary`` 与盒外场能 ``exterior_energy`` 共用。"""
+        """边界模型在任意点 [S,3] 上的值（kT_T/e）；``boundary`` 与盒外场能 ``exterior_energy`` 共用。"""
+        return self._boundary_values_298(points, coords, q, radii) / self.t_scale
+
+    def _boundary_values_298(self, points, coords, q, radii):
         m = self.model
         k2 = self.kappa2_phys
         if isinstance(k2, float):
@@ -78,7 +86,7 @@ class Lowered:
             return BJERRUM_VAC * _blocked_atom_sum(points, coords, q, radii, kappa) / m.eps_out
         if traced:
             return _sdh_salt(points, coords, q, radii, m.eps_in, m.eps_out, kappa)
-        return sdh_boundary_values(points, coords, q, radii, m.eps_in, m.eps_out, kappa)
+        return _sdh_fast(points, coords, q, radii, m.eps_in, m.eps_out, kappa)
 
     def with_params(self, eps_in=None, eps_out=None, ionic_strength_M=None, temperature=None, swin=None,
                     ion_radius=None, ion_conc_M=None) -> "Lowered":
@@ -104,7 +112,7 @@ class Lowered:
             raise ValueError("离子浓度梯度只对非线性 PB（Ions）")
         ei = m.eps_in if eps_in is None else eps_in
         eo = m.eps_out if eps_out is None else eps_out
-        t = 298.15 if temperature is None else temperature
+        t = m.temperature_K if temperature is None else temperature
         ion_s = self.ion_s
         if ion_conc_M is not None:
             q = jnp.asarray(el.charges, dtype=jnp.asarray(ion_conc_M).dtype)
@@ -147,12 +155,12 @@ class Lowered:
             g, dg = jax.jvp(lambda p: self.boundary_values(p, coords, q, radii), (pts,),
                             (jnp.broadcast_to(nrm, pts.shape),))
             tot = tot + jnp.sum(w * (-g * self.model.eps_out * dg))
-        return tot / (8.0 * math.pi * BJERRUM_VAC)
+        return tot / (8.0 * math.pi * BJERRUM_VAC) * self.t_scale ** 2
 
     def fields(self, coords, q, radii) -> PBProblem:
         m = self.model
         rho = assign_density_bspline_vectorized(coords, q, self.grid, int(m.chgm[-1]))
-        b = source_term(rho, self.grid)
+        b = source_term(rho, self.grid) / self.t_scale
         maps = spline_maps_stable(coords, radii, self.grid, m.eps_in, m.eps_out, m.swin, m.ion_radius,
                            self.kappa2_phys, int(m.srfm[-1]), self.offsets)
         return PBProblem(b, maps["eps_x"], maps["eps_y"], maps["eps_z"], maps["kbar2"],
@@ -167,7 +175,7 @@ class Lowered:
     def energy(self, v, f: PBProblem):
         """J(v)，kT。"""
         u = compose(v, f, self.mask)
-        return metric_constant(self.grid.h) * sum(t.energy(u, self.mask, self.grid.h)
+        return metric_constant(self.grid.h) * self.t_scale ** 2 * sum(t.energy(u, self.mask, self.grid.h)
                                                   for t in self.terms(f))
 
     def residual(self, v, f: PBProblem):
@@ -179,6 +187,19 @@ class Lowered:
         u = compose(v, f, self.mask)
         k_eff = sum(t.curvature(u) for t in self.terms(f)) + jnp.zeros_like(u)
         return DirichletOperator(f.eps_x, f.eps_y, f.eps_z, k_eff, self.mask, float(self.grid.h))
+
+    def project_rhs(self, v):
+        """伴随 / 切线右端投影到算符值域；Dirichlet 算符非奇异，恒等（PeriodicLowered 覆盖）。"""
+        return v
+
+    def make_preconditioner(self, op, cfg: SolveConfig):
+        """切线 / 伴随 PCG 的预条件（2026-12-16 第一阶段任务 8：从 autodiff/implicit.py 搬入，代码逐字相同）。
+        Dirichlet 用几何多重网格；无壳层边界（周期、Neumann）由 ``PeriodicLowered`` 给出各自的预条件。"""
+        if not cfg.use_mg:
+            return None
+        return make_preconditioner(build_levels(op.eps_x, op.eps_y, op.eps_z, op.kbar2, op.h, min_n=cfg.mg_min_n),
+                                   nu1=cfg.mg_nu, nu2=cfg.mg_nu, coarse_sweeps=cfg.mg_coarse_sweeps,
+                                   coarse=cfg.mg_coarse, dense_max_n=cfg.mg_dense_max_n)
 
     # ---- 求解 ------------------------------------------------------------------------------
     def _uniform_linear(self) -> bool:
@@ -216,7 +237,15 @@ class Lowered:
 
 
 def lower(model: PBModel, grid: GridSpec, r_max: float) -> Lowered:
-    """r_max：最大原子半径（Å），决定表面构图的静态 stencil。"""
+    """r_max：最大原子半径（Å），决定表面构图的静态 stencil。周期 / Neumann 返回 ``PeriodicLowered``（同一方法集）。"""
+    if model.boundary in ("periodic", "neumann"):
+        from .periodic import PeriodicLowered
+        ion_q = ion_s = ()
+        if model.nonlinear:
+            q, s = model.electrolyte.terms()
+            ion_q, ion_s = tuple(float(x) for x in q), tuple(float(x) for x in s)
+        return PeriodicLowered(model, grid, spline_offsets(float(r_max), model.swin, model.ion_radius, grid.h),
+                               model.kappa2_phys(), ion_q, ion_s, model.temperature_K / 298.15, model.boundary)
     shell_xyz, shell_flat = shell_indices(grid)
     center = jnp.asarray(np.asarray(grid.origin) + 0.5 * (np.asarray(grid.shape) - 1) * grid.h)
     if model.nonlinear:
@@ -226,7 +255,7 @@ def lower(model: PBModel, grid: GridSpec, r_max: float) -> Lowered:
         ion_q = ion_s = ()
     return Lowered(model, grid, interior_mask(grid), shell_xyz, shell_flat, center,
                    spline_offsets(float(r_max), model.swin, model.ion_radius, grid.h),
-                   model.kappa2_phys(), ion_q, ion_s, _box_faces(grid))
+                   model.kappa2_phys(), ion_q, ion_s, _box_faces(grid), t_scale=model.temperature_K / 298.15)
 
 
 def _blocked_atom_sum(points, coords, q, radii, kappa: float, atom_block: int = 128):
@@ -281,8 +310,43 @@ def _sdh_salt(points, coords, q, radii, eps_p, eps_w, kappa, lb: float = BJERRUM
     t1 = 3.0 * eps_r * e * (1.0 + kr) * t1 / (1.0 + ka + eps_r * (2.0 + 2.0 * ka + ka * ka))
     t2 = (5.0 * eps_r * e * (3.0 + 3.0 * kr + kr * kr) * t2
           / (6.0 + 6.0 * ka + 2.0 * ka * ka + eps_r * (9.0 + 9.0 * ka + 4.0 * ka * ka + ka ** 3)))
-    quad_term = jnp.einsum("sa,ab,sb->s", xr, quad, xr)
-    return lb * charge * t0 - lb * (xr @ dip) * t1 + lb * quad_term * t2
+    dterm, quad_term = _dip_quad_terms(xr, dip, quad)
+    return lb * charge * t0 - lb * dterm * t1 + lb * quad_term * t2
+
+
+def _sdh_multipoles(coords, q, radii):
+    """sdh 的中心、半径、总电荷、偶极、无迹四极（同 2.0 ``pb/boundary.sdh_boundary_values``）。"""
+    center, size = apbs_solute_center_radius(coords, radii)
+    d = coords - center
+    dip = jnp.sum(d * q[:, None], axis=0)
+    outer = d[:, :, None] * d[:, None, :] * q[:, None, None]
+    tr = (outer[:, 0, 0] + outer[:, 1, 1] + outer[:, 2, 2]) / 3.0
+    quad = jnp.sum(1.5 * (outer - tr[:, None, None] * jnp.eye(3, dtype=d.dtype)), axis=0) / 3.0
+    return center, size, jnp.sum(q), dip, quad
+
+
+def _dip_quad_terms(xr, dip, quad):
+    """xr·dip 与 xrᵀ·quad·xr，逐元素乘加（quad 对称）。
+
+    2.0 写法 ``xr @ dip`` 与 ``einsum("sa,ab,sb->s")`` 在盒外场能的 jvp + 反传里被 XLA 编成低效 dot：
+    CLN025 97³（6 × 9409 个面点）2080 Ti 上 sdh 盒外场能值 + 梯度 fp32 3.16 → 0.35 ms、fp64 121.8 → 1.57 ms；
+    fp64 对 2.0 写法相对差能量 1.5e-16、梯度 4.3e-15（2026-12-15，experiments/2026-12-15_pbcv_speed/README.md）。"""
+    x, y, z = xr[:, 0], xr[:, 1], xr[:, 2]
+    dterm = x * dip[0] + y * dip[1] + z * dip[2]
+    qterm = (x * x * quad[0, 0] + y * y * quad[1, 1] + z * z * quad[2, 2]
+             + 2.0 * (x * y * quad[0, 1] + x * z * quad[0, 2] + y * z * quad[1, 2]))
+    return dterm, qterm
+
+
+def _sdh_fast(points, coords, q, radii, eps_p: float, eps_w: float, kappa: float, lb: float = BJERRUM_VAC):
+    """2.0 ``sdh_boundary_values`` 的 3.0 版（κ 为 Python 数）：径向因子同 2.0 ``_multipole_tensor``，
+    只把偶极 / 四极缩并换成 ``_dip_quad_terms``。2.0 函数本身不动（APBS 对拍仍走 2.0）。"""
+    center, size, charge, dip, quad = _sdh_multipoles(coords, q, radii)
+    xr = points - center
+    dist = jnp.sqrt(jnp.sum(xr * xr, axis=1))
+    t0, t1, t2 = _multipole_tensor(dist, kappa, eps_p, eps_w, size)
+    dterm, qterm = _dip_quad_terms(xr, dip, quad)
+    return lb * charge * t0 - lb * dterm * t1 + lb * qterm * t2
 
 
 def _box_faces(grid: GridSpec):
