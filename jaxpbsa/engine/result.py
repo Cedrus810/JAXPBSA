@@ -16,8 +16,27 @@ NONFINITE = 3
 LINESEARCH_FAIL = 4    # Newton 回溯失败 (nonlinear_ions.npbe_newton_ions 的 good=False)
 UNSTABLE = 5           # M11：约化 Hessian 不正定（CG 遇到 pᵀKp ≤ 0；QEq 不稳定或极化灾难）
 
+BREAKDOWN = 6           # Krylov 崩溃：pᵀAp ≤ 0（SPD 假设被破坏；非 UNSTABLE 的物理失稳）
+INVALID_MODEL = 7       # 模型 / 边界组合无定义（构建期检查用，总稿 §13.1）
+CONSTRAINT_FAILURE = 8  # 约束或相容条件不满足（例如周期 / Neumann 无盐净电荷 ≠ 0 且无中和背景）
+
 STATUS_NAMES = {CONVERGED: "CONVERGED", MAX_ITER: "MAX_ITER", STAGNATED: "STAGNATED",
-                NONFINITE: "NONFINITE", LINESEARCH_FAIL: "LINESEARCH_FAIL", UNSTABLE: "UNSTABLE"}
+                NONFINITE: "NONFINITE", LINESEARCH_FAIL: "LINESEARCH_FAIL", UNSTABLE: "UNSTABLE",
+                BREAKDOWN: "BREAKDOWN", INVALID_MODEL: "INVALID_MODEL", CONSTRAINT_FAILURE: "CONSTRAINT_FAILURE"}
+
+# 失败阶段：第一个失败发生在哪一步（2026-12-16 第一阶段任务 1；不是错误类型）
+(STAGE_NONE, STAGE_INPUT, STAGE_FORWARD_SOLVENT, STAGE_FORWARD_REFERENCE, STAGE_OUTPUT,
+ STAGE_ADJOINT, STAGE_TANGENT, STAGE_COARSE, STAGE_FINE, STAGE_POLARIZATION) = range(10)
+STAGE_NAMES = {STAGE_NONE: "NONE", STAGE_INPUT: "INPUT", STAGE_FORWARD_SOLVENT: "FORWARD_SOLVENT",
+               STAGE_FORWARD_REFERENCE: "FORWARD_REFERENCE", STAGE_OUTPUT: "OUTPUT", STAGE_ADJOINT: "ADJOINT",
+               STAGE_TANGENT: "TANGENT", STAGE_COARSE: "COARSE", STAGE_FINE: "FINE",
+               STAGE_POLARIZATION: "POLARIZATION"}
+
+
+class SolveDiagnostics(NamedTuple):
+    """规范与约束诊断（总稿 §6.4；2026-12-16 第一阶段任务 9）。只对无盐的周期 / Neumann（奇异）问题非零。"""
+    constraint_violation: jnp.ndarray   # 相容条件偏离 |Σb| / Σ|b|
+    gauge_error: jnp.ndarray            # 规范 mean(u) = 0 的偏离 |mean u| / max|u|
 
 
 class SolveResult(NamedTuple):
@@ -54,6 +73,26 @@ def finite_inputs(*arrays):
     for a in arrays:
         ok = ok & jnp.all(jnp.isfinite(a))
     return ok
+
+
+def outputs_finite(*arrays):
+    """输出全部有限才为真。与 ``finite_inputs`` 分开：CLN025 v1（2026-12-12）出现过输入有限、求解状态 0、
+    梯度全为 inf（experiments/2026-12-12_cln025_pbsa/README.md）。"""
+    ok = jnp.asarray(True)
+    for a in arrays:
+        ok = ok & jnp.all(jnp.isfinite(a))
+    return ok
+
+
+def first_failure(pairs):
+    """pairs = [(stage, status), ...]：按顺序返回第一个非 CONVERGED 的 (status, stage)；全成功为 (0, STAGE_NONE)。"""
+    st = jnp.asarray(CONVERGED, jnp.int32)
+    stage = jnp.asarray(STAGE_NONE, jnp.int32)
+    for s, code in reversed(pairs):
+        bad = jnp.asarray(code) != CONVERGED
+        st = jnp.where(bad, jnp.asarray(code, jnp.int32), st)
+        stage = jnp.where(bad, jnp.int32(s), stage)
+    return st, stage
 
 
 def with_input_check(status, ok):
