@@ -2,6 +2,38 @@
 
 对应两份 code review 的回应 + 后续实测。所有性能数字见 [RESULTS.md](./RESULTS.md)。
 
+## 2026-12-16 · 1.4.0：第二阶段统一公开接口（2.1–2.7）
+
+- 版本 1.3.0 → 1.4.0（用户 2026-12-16 采纳；1.3.0 发行快照保留）。
+- `Engine`：配置只读 + `replace`；`units`/`OUTPUT_UNITS`；统一 `valid`/`failure_status`/`failure_stage`；`capabilities` 扩充。
+- 新接口：`focus`（能量定义单独声明）、`binding_energy`（grid_policy shared_cr / shared_all / independent）与 `binding_placement_report`、`Grid.around`、`pbsa`（新 `jaxpbsa/sa/smooth.py`）、`finite_size_report`（新 `functional/finite_size.py`，FS1）、`response`、`charge_objective`/`optimize_charges`（新 `engine/design.py`）、`cv_function`/`as_openmm_force`/`export_for_molink`（新 `md/openmm.py`、`md/molink_adapter.py`）。
+- 现有方法的数值不变（新增键与方法；`hvp` 诊断加两态状态码）。见 USAGE §13。
+
+## 2026-12-16 · 第二阶段 2.0：第一阶段遗留与边界约定（用户 2026-12-16 采纳审查拍板）
+
+- `Engine.energy`：任一态硬失败（NONFINITE、BREAKDOWN、INVALID_MODEL、CONSTRAINT_FAILURE）时值与梯度为 NaN（此前参考态 CONSTRAINT_FAILURE 仍返回有限能量）；新增 `Engine.energy_report`。MAX_ITER 行为不变。
+- 周期 / Neumann fp32 可用（FFT 预条件输出保持输入 dtype）；相容阈值 fp32 6.4e-7（fp64 1e-10 不变）。
+- `parameter_gradients` 输出有限性按模型选键；`energy_grad_report.adjoint_valid` 计入前向状态；`make_energy_force.grad_valid` 计入输出有限性。
+- `PBModel.background` 默认 `"auto"`（周期 → uniform、Neumann → none）；Neumann 可显式 `background="uniform"`（控制体积加权）；`model_id` 对周期 / Neumann 含 `bg=`（Dirichlet 族不变）。
+- `pbcv.pb_compute_guarded` 按 context 重建守卫。USAGE 同步。
+
+## 2026-12-16 · 第一阶段：数值可靠性（用户原话 2026-12-16："开干"）
+
+- **状态契约**（`engine/result.py`）：新码 BREAKDOWN(6)、INVALID_MODEL(7)、CONSTRAINT_FAILURE(8)；失败阶段码；`outputs_finite`、`first_failure`、`SolveDiagnostics`。旧码 0–5 不变。
+- **Engine**：`energy_and_forces`、`parameter_gradients` 的 `grad_valid` 计入输出有限性，新增 `output_finite`、`failure_status`、`failure_stage`（成功路径值不变）；`hvp_report` 加 `output_finite`；新增 `observable_grad`、`observable_value_implicit`；`pb_model` 加 `background`、`temperature_K`；`capabilities()["periodic"]` 按模型给出。
+- **温度**：`PBModel.temperature_K`（默认 298.15 逐位不变），贯通源项、度量、边界值、盒外场能与 κ²(T)；focusing 遇非 298.15 K 报错。
+- **周期 / Neumann 边界**（新 `functional/periodic.py`）：Poisson（规范、相容、均匀中和背景）、LPB、NPB（阻尼 Newton），FFT 预条件；能量、力、HVP、参数导数贯通；`PBModel.background`、`default_reference_boundary`、`check_reference_boundary`。
+- **伴随报告**：`autodiff/implicit.observable_adjoint_report`；`polarization/report.adjoint_report`。预条件构造搬入 `Lowered.make_preconditioner`（逐字搬家）。
+- **MD**：`jaxpbsa.md.GuardedEvaluator`；`experiments/2026-12-11_folded_pb_research/pbcv.py` 新增 `pb_compute_guarded`。
+- **终审修复**：`make_param_grad` 的温度取模型值（原写死 298.15 K，T ≠ 298.15 时能量差 2.6e-3 kcal/mol）；周期无盐（奇异）时伴随与切线转置右端投影到零均值（原伴随跑满迭代，`adjoint_status`=1）。
+- 测试新增 11 个文件；回归与实测见 `experiments/2026-12-16_phase1/`。
+
+## 2026-12-15 · sdh 边界的 3.0 快速写法；PB-CV 提速与 molink 接入（用户原话 2026-12-15："前面加速 然后 molink 一点？"）
+
+- **改动** `jaxpbsa/functional/lower.py`：sdh 边界（非 traced）改调新增的 `_sdh_fast`，`_sdh_salt` 同改；偶极、四极缩并由 `xr @ dip` / `einsum("sa,ab,sb->s")` 改为逐元素乘加（`_dip_quad_terms`）。这两处在盒外场能的 jvp + 反传里被 XLA 编成低效 dot。CLN025 PB-CV（97³，2080 Ti）全程 fp32 14.39 → 11.15 ms、fp64 213.0 → 37.3 ms；新旧差 fp64 能量 4.5e-12 kJ/mol、力相对 2.8e-15，fp32 力相对 1.4e-6。2.0 `pb/boundary.py` 不动。
+- **实测**（`experiments/2026-12-15_pbcv_speed/`）：热启动只省 1–2 次 MG-PCG 迭代（−4 至 −7%），不接进库；molink JaxForce 跑 PBSA 偏置 MD 12.0 ms/步，PythonForce 21.5 ms/步（1.79×），起点偏置力相对差 3.9e-6。
+- **R1 静态清单**（`experiments/2026-12-15_r1_substitution/`）：BRD4/Hou 12 个候选配体对，4 对定量且改动小。
+
 ## 2026-12-07/09 · 可微 focusing 与界面导数（用户原话 2026-12-07："要走这条路，  可以这么干"）
 
 - **新增** `jaxpbsa/functional/focus.py`：`make_focus_energy`（两层网格；细层边界 = 粗层解在固定壳层节点上的三线性插值；每态能量 ½h_f³Σρ_f,in u_f + ½h_c³Σρ_c,out u_c，spl4 B 样条映射；全部经隐式微分）、`directional_derivatives`（jvp of jvp）、`atoms_near_box`。细层表面按原子分块累加 log 积，计入中心在盒外、球伸进盒内的原子。现有 2.0/3.0 路径不变。`tests/test_v3_focus.py`（细层 = 粗层时与单网格逐位相同；方向一阶/二阶导对差分 ≤ 2e-7 / 4e-5，容差 = 实测 × 10）。

@@ -39,7 +39,7 @@ f = -jax.grad(lambda r: engine.energy(system.replace(positions=r)))(system.posit
 | forces、parameter_grad、jvp、vjp | 电荷映射与表面都至少 C¹（spl2/spl4） |
 | hvp | 电荷映射 spl4 且表面 spl4（C³）；否则 `engine.hvp` 抛 ValueError |
 | batched | 与 forces 相同：`engine.energy_and_forces_batch(system)`（字段带前导批维，逐样本状态与 `grad_valid`；2026-12-05 整体收口） |
-| periodic | PB 引擎为 False；周期粒子静电用 `ParticleEngine`（§7） |
+| periodic | 模型 `boundary="periodic"` 时为 True（周期 PB，2026-12-16 起，见 §12）；周期粒子静电另用 `ParticleEngine`（§7） |
 | distributed | 未实现（False） |
 | parameter_grad（模型参数） | `engine.parameter_gradients(system)`：dE/dε_in、dE/dε_out；dE/dw、dE/d离子排除半径（kJ/mol/nm）；线性盐时 dE/d盐浓度（kJ/mol/M）与 dE/dT（kJ/mol/K，T 只经 κ² 进入线性 PB）；非线性 PB 时各离子 dE/dc（只在电中性方向上有物理意义）。包络、每次 2 次求解。对差分 ≤ 7.5e-8（相对） |
 | precision | `engine.precision()`：请求的/实际的 dtype、x64 开关、是否被截断（x64 关闭时 float64 会被截成 float32，这里如实报告） |
@@ -58,7 +58,7 @@ f = -jax.grad(lambda r: engine.energy(system.replace(positions=r)))(system.posit
 - 求解器：`Engine` 默认 `SolveConfig(tol=1e-8, max_iter=20000, use_mg=True)`。自己传 `SolveConfig` 时记得设 `use_mg=True`，因为 2.0 的默认是 Jacobi，大网格上会慢 5–6 倍。
 - 精度：Reference64（默认）与 Fast32（`Engine(..., dtype=jnp.float32)`，配合 tol 1e-5；输入用 float32）。Fast32 实测（CPU）：能量相对 ≤ 5.6e-7，力 / max|F| ≤ 2.4e-5；场和求解是 fp32，W_out 盒面求积是 fp64，所以能量输出是 float64。Mixed 不做：5090 实测 Fast32 力误差 ≤ 8e-5（相对最大力），远小于网格离散误差。见 `experiments/2026-12-05_jaxpbsa3_consolidation/README.md`。
 - **egg-box（网格伪力）**：伪力几乎全部来自介电表面。默认 h = 0.05 nm、w = 0.03 nm 时伪力 RMS 130–210、最大 680 kJ/mol/nm（12 原子团簇），只适合算能量（伪能量约 0.3%）。要求伪力 RMS < 10 kJ/mol/nm 时，w = 0.03 nm 需要 h ≈ 0.0125 nm。加大 w 只在细网格上有效，而且会大幅改变能量（w 是模型参数）。完整的 (h, w) 表见 `experiments/2026-12-05_jaxpbsa3_eggbox/README.md`。在自己的体系上用 `engine.eggbox_report(system)` 实测。
-- 温度固定 298.15 K（源项常数）。
+- 温度：`pb_model(..., temperature_K=...)`（2026-12-16 起，见 §12）；focusing（`functional/focus.py`）仍只支持 298.15 K，其他温度会报错。
 - GPU 基准只在 RTX 5090（和 183 的 2080 Ti 冒烟、剖析）上测过；Mixed 精度不做（Fast32 误差远小于网格离散误差，见 `experiments/2026-12-05_jaxpbsa3_gpu/README.md`）。
 
 ## 5. 总稿 §20 最低成功定义的对应
@@ -70,7 +70,7 @@ f = -jax.grad(lambda r: engine.energy(system.replace(positions=r)))(system.posit
 | 与同一离散泛函一致的力、梯度、HVP | ✅ 力/参数梯度 vs 中心差分 ≤ 1.6e-8；HVP vs 力差分 ≤ 4e-7；Hessian 对称 7e-14 | `test_v3_m06.py`、`test_v3_m07.py`、`test_v3_m08.py` |
 | 查看求解与微分可靠性 | ✅ 状态码、`grad_valid`、相对残差、`capabilities()`、`precision()`；切线求解残差 `hvp_report`；伴随状态 `energy_grad_report`；误差分项 `error_report`、`eggbox_report` | `test_v3_m03_m04.py`、`test_v3_m09.py` |
 | 原有 PBSA 工作流仍可运行 | ✅ 2.0 只改了 `pb/boundary.py` 两处（fp64 取值逐位不变）；2.0 全套回归 2026-12-06 重跑 258 passed，同 M00 | `docs/JAXPBSA_3_0_M00_BASELINE.md`、`experiments/2026-12-06_jaxpbsa3_tails/pytest_2_0_regression.log` |
-| 物理测试（总稿 §16.1） | ✅ 变系数制造解（3.0 `Lowered.solve`，PCG+MG 与 DST，观测阶 2.00）；Born、Kirkwood、DH、NPB 弱场与充电积分；介电平板（镜像电荷解析解，观测阶 1.99）；周期中性/带电体系（粒子静电，M10）；QEq 约束体系、诱导偶极（M11）。周期 PB 不在 3.0 范围（PB 引擎 periodic = False） | `test_v3_physics.py`、`test_v3_m05.py`、`test_v3_m07.py`、`test_v3_m10.py`、`test_v3_m11.py` |
+| 物理测试（总稿 §16.1） | ✅ 变系数制造解（3.0 `Lowered.solve`，PCG+MG 与 DST，观测阶 2.00）；Born、Kirkwood、DH、NPB 弱场与充电积分；介电平板（镜像电荷解析解，观测阶 1.99）；周期中性/带电体系（粒子静电，M10）；QEq 约束体系、诱导偶极（M11）。周期 PB 与 Neumann 2026-12-16 起支持（§12） | `test_v3_physics.py`、`test_v3_m05.py`、`test_v3_m07.py`、`test_v3_m10.py`、`test_v3_m11.py` |
 
 ## 6. 基准（`scripts/benchmark_v3.py`，默认开 MG；参考态用 DST）
 
@@ -182,3 +182,51 @@ e = make_energy(m)                               # 穿过隐式解，jax.grad / 
 ## 11. 测试与本机 CI
 
 GitHub 托管 CI 跑不了全套：测试要用没入库的 `data/prepared/`、`experiments/` 下的冻结问题集和本机 APBS 3.4.1。发布前在本机跑 `scripts/ci_local.sh`：2.0 回归（M00 的 27 个文件）+ 3.0 全套 `tests/test_v3_*.py`，串行，输出 JUnit XML 与摘要到 `experiments/<日期>_ci/`。
+
+## 12. 边界、温度、失败状态与回调（第一阶段，2026-12-16）
+
+计划 `docs/superpowers/plans/2026-12-16-phase1-numerical-reliability.md`，记录 `experiments/2026-12-16_phase1/ledger.md`。
+
+**边界。** `pb_model(boundary=...)`：
+| 值 | 类型 | 参考态 | 说明 |
+|---|---|---|---|
+| `sdh` / `mdh` / `dh_netcharge` / `coulomb` / `zero` | 有限盒 Dirichlet | `coulomb`（`zero` 时为 `zero`） | 原有 |
+| `periodic` | 周期（L = n·h，节点 0..n−1） | 同边界 | 无盐时奇异：规范 mean(u) = 0；带净电荷时 `background="auto"`（默认，解析为 uniform：均匀中和背景，同 `particle/` 的 Ewald 约定）或 `"none"`（→ `CONSTRAINT_FAILURE`）。有盐时非奇异 |
+| `neumann` | 零通量，节点式有限体积 | 同边界 | 边界节点半控制体积、边界平面上的面半面积；`background="auto"` 解析为 none：无盐带净电荷 → `CONSTRAINT_FAILURE`；显式 `background="uniform"` 加均匀中和背景（按控制体积权重，2026-12-16 第二阶段） |
+
+背景只作用于无盐（奇异）态；有盐态由离子中和、不加背景。`model_id` 对周期 / Neumann 含 `bg=`。孤立带电分子的溶剂化仍推荐 `sdh` / `mdh`。周期带电体系的能量含 O(1/L) 有限尺寸项，修正模块计划中（第二阶段 2.5）。
+
+周期 / Neumann 没有盒外场能（ΔW_out ≡ 0），能量 U = ΔJ*。预条件为常系数 FFT 逆（Neumann 为偶延拓）。制造解观测阶：周期 2.02/2.01，Neumann 2.06/2.03；晶格平移能量逐位不变。规范与相容诊断：`PeriodicLowered.diagnostics(f, u)` → `SolveDiagnostics(constraint_violation, gauge_error)`。力、HVP、参数导数（ε_in、ε_out、w、离子半径、T）对中心差分 ≤ 1.5e-6（`tests/test_v3_periodic_derivatives.py`）。
+
+**温度。** `temperature_K`（默认 298.15，逐位不变）。线性 PB 中 l_B 与 kT 的温度依赖相消，T 只经 κ²(T) 进入（无盐 Born 能与 T 无关，实测 7.7e-16）；NPB 的 Boltzmann 项真实依赖 T。`parameter_gradients()["dE_dtemperature"]` 只对线性 PB 给出。NPB 的解析 dE/dT 未做（功能清单保留）。
+
+**状态与失败阶段。** 状态码 0–8：CONVERGED、MAX_ITER、STAGNATED、NONFINITE、LINESEARCH_FAIL、UNSTABLE、BREAKDOWN、INVALID_MODEL、CONSTRAINT_FAILURE（`jaxpbsa.engine.result.STATUS_NAMES`）。`energy_and_forces` / `parameter_gradients` 另返回 `output_finite`、`failure_status`、`failure_stage`（INPUT → FORWARD_SOLVENT → FORWARD_REFERENCE → OUTPUT，取第一个失败）；`grad_valid` = 输入有限 ∧ 两态收敛 ∧ 输出有限。批量（`energy_and_forces_batch`）中坏样本不影响其余样本（实测差 ≤ 5.5e-15）。
+
+**能量的失败语义（第二阶段 T0.1）。** `engine.energy(system)` 在任一态硬失败（NONFINITE、BREAKDOWN、INVALID_MODEL、CONSTRAINT_FAILURE）时值与梯度都为 NaN；MAX_ITER 等仍返回近似值。`engine.energy_report(system)` 给出 `energy`、两态 `status`、`valid`、`failure_status`、`failure_stage`。`energy_grad_report()["adjoint_valid"]` 计入两态前向状态。fp32：周期 / Neumann 可用（对 fp64 能量差 ≤ 2.8e-7），相容阈值 fp32 6.4e-7、fp64 1e-10。
+
+**伴随报告。** `engine.observable_grad(system, obs_fn)`：任意观测量 `obs_fn(u_solvent kT/e, positions Å)` 的值、对坐标梯度（obs 单位/nm）、伴随状态与残差（对隐式 grad 2e-16、对差分 4e-7）。极化：`jaxpbsa.polarization.report.adjoint_report(model, coords, p, Q, obs_fn)`。
+
+**MD 回调失败策略。** `jaxpbsa.md.GuardedEvaluator(fn, policy="hold"|"zero"|"raise", max_force=None)`：失败（求解报无效、值或梯度非有限、超过可选 max_force）时 hold 返回上一次有效值，zero 返回 0，raise 抛异常；计数 `n_calls`、`n_invalid`、`n_held`。CLN025 的 PythonForce 回调可用 `pbcv.pb_compute_guarded`（原 `pb_compute` 不变）。
+
+## 13. 统一公开接口（第二阶段，包版本 1.4.0，2026-12-16）
+
+计划 `docs/superpowers/plans/2026-12-16-phase2-public-interface.md`，记录 `experiments/2026-12-16_phase2/ledger.md`。
+
+**配置与单位。** `Engine` 的 `model`、`grid`、`solver`、`dtype`、`reference_boundary` 只读；改配置用 `eng.replace(model=…, grid=…, …)` 得到新 Engine（lowered 与 jit 缓存全部重建）。`eng.units(method)` / `jaxpbsa.engine.units.OUTPUT_UNITS` 给出每个输出键的单位。所有报告型方法都返回 `valid`、`failure_status`、`failure_stage`（旧键 `grad_valid` 等保留）。`capabilities()` 另含 `boundary`、`background`、`temperature_K` 与 `focus`、`binding`、`pbsa`、`finite_size`、`response`、`charge_optimization`、`parameter_fit`（False，第三阶段）、`openmm`。
+
+| 方法 | 内容 | 单位 |
+|---|---|---|
+| `eng.focus(system, fine_grid, cutoff_nm=None)` | 两层网格 focusing 的能量与力；**能量定义不同**（分区 ½ρᵀφ，见 `energy_definition`），与 `energy` 不可混用；只支持线性 PB、spl4、298.15 K、参考态 zero/coulomb | kJ/mol、kJ/mol/nm |
+| `eng.binding_energy(complex, receptor_idx, ligand_idx, grid_policy=…, ligand_grid=…, receptor_grid=…)` | ΔG_elec = ΔE_Coul(ε_in, R–L) + ΔU_RF（U_C − U_R − U_L），力、dE/dq、dE/dr 对复合物全部原子。`grid_policy`：`shared_cr`（C、R 用本网格，L 用 ligand_grid；论文 Table 8 / run_bd.py 写法）、`shared_all`、`independent` | kJ/mol |
+| `eng.binding_placement_report(…, offsets_nm)` | 整体刚体平移各偏移后的 ΔG_elec、均值、标准差（网格放置敏感度） | kJ/mol |
+| `Grid.around(positions_nm, spacing_nm, padding_nm)` | 同 `pb.grid.make_grid` 的包围网格 | nm |
+| `eng.pbsa(system, gamma_kj_mol_nm2=None, beta_kj_mol=None, sa_w_nm=0.01)` | U + γ·A_smooth + β；平滑 SASA `jaxpbsa.sa.smooth.smooth_sasa`（缺省 γ = Amber INP=1 0.005 kcal/mol/Å²，论文须写明档位） | kJ/mol、nm² |
+| `eng.finite_size_report(system)` | 周期带电体系 FS1（立方盒、无盐、均匀背景）：`raw_energy`、`correction`、`corrected_energy`、对电荷与盒长的导数；只去 O(1/L)，不支持组合抛 ValueError；原始能量不变 | kJ/mol |
+| `eng.response(system)` | 线性 PB 原子空间响应 K（apply / energy / dense） | kJ/mol/e² |
+| `eng.optimize_charges(complex, rec, lig, mu_kj_mol_e2=…, offsets_nm=…, eval_offsets_nm=…)`、`eng.charge_objective(…)` | 配体电荷设计（按组保持净电荷，多放置平均目标，留出放置评价） | kJ/mol |
+| `eng.cv_function(system, atom_indices, quantity="energy"/"pbsa")` | MD 集体变量（平移到网格中心，包络力） | kJ/mol、kJ/mol/nm |
+| `eng.as_openmm_force(…, expression=None, guard_policy="hold")` | OpenMM PythonForce（给 expression 时为 CustomCVForce，CV 名 s）；失败策略同 §12 | — |
+| `eng.export_for_molink(…, out_dir, n_total=…)` | molink 适配器配置（`jaxpbsa.md.molink_adapter:load`）；molink 为可选依赖，`.pjrt` 须在目标 GPU 上编译 | — |
+| `eng.energy_report(system)` | 能量与两态状态（§12） | kJ/mol |
+
+**有限尺寸实测**（`tests/test_v3_finite_size.py`，h 0.05 nm、a 0.2 nm 单离子）：原始能量 1/L 斜率对 Wigner 预测 2.0e-4；4 档盒长（1.2–2.4 nm）修正后极差 76.4 → 4.7 kJ/mol（余 O(1/L³) 空腔项）；L 2.4 nm 修正后对 sdh 开放边界 1.6e-3。
