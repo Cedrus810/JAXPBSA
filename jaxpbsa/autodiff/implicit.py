@@ -20,7 +20,6 @@ import numpy as np
 
 from ..engine.result import SolveResult
 from ..functional.lower import Lowered
-from ..pb.multigrid import build_levels, make_preconditioner
 from ..pb.single_state import PBProblem, SolveConfig
 from ..pb.solver import pcg_solve
 
@@ -49,14 +48,10 @@ def _solve_jvp(L, cfg, tangent_tol, primals, tangents):
 
     op = L.linearize(v, f)
     diag = op.diagonal()
-    pre = None
-    if cfg.use_mg:
-        pre = make_preconditioner(build_levels(op.eps_x, op.eps_y, op.eps_z, op.kbar2, op.h,
-                                               min_n=cfg.mg_min_n),
-                                  nu1=cfg.mg_nu, nu2=cfg.mg_nu, coarse_sweeps=cfg.mg_coarse_sweeps,
-                                  coarse=cfg.mg_coarse, dense_max_n=cfg.mg_dense_max_n)
+    pre = L.make_preconditioner(op, cfg)
 
     def pcg(matvec, b):
+        b = L.project_rhs(b)                 # 周期无盐（奇异）：转置右端投影到值域（审查 I4）
         x, _, _, _ = pcg_solve(op.apply_full, b, jnp.zeros_like(b), diag, mask, precond=pre,
                                tol=tangent_tol, max_iter=cfg.max_iter)
         return x
@@ -83,7 +78,7 @@ def make_implicit_energy(model, grid, r_max: float, cfg: SolveConfig, reference_
     from ..constants import KT_TO_KCAL
     from ..functional.lower import lower
     rb = reference_boundary if reference_boundary is not None else (
-        "zero" if model.boundary == "zero" else "coulomb")
+        model.default_reference_boundary())
     ls, lr = lower(model, grid, r_max), lower(model.reference(rb), grid, r_max)
 
     def energy(c, q, r):
@@ -111,20 +106,43 @@ def energy_adjoint_report(L: Lowered, fields_fn, x, cfg: SolveConfig):
     res = L.solve(f, cfg)
     mask = L.mask
     v = jnp.where(mask, jax.lax.stop_gradient(res.u), 0.0)
-    rhs = L.residual(v, f) * mask
+    rhs = L.project_rhs(L.residual(v, f) * mask)
     op = L.linearize(v, f)
-    pre = None
-    if cfg.use_mg:
-        pre = make_preconditioner(build_levels(op.eps_x, op.eps_y, op.eps_z, op.kbar2, op.h, min_n=cfg.mg_min_n),
-                                  nu1=cfg.mg_nu, nu2=cfg.mg_nu, coarse_sweeps=cfg.mg_coarse_sweeps,
-                                  coarse=cfg.mg_coarse, dense_max_n=cfg.mg_dense_max_n)
+    pre = L.make_preconditioner(op, cfg)
     lam, it, rr, conv = pcg_solve(op.apply_full, rhs, jnp.zeros_like(rhs), op.diagonal(), mask, precond=pre,
                                   tol=cfg.tol, max_iter=cfg.max_iter)
     lam = jax.lax.stop_gradient(lam)
-    c = metric_constant(L.grid.h)
+    c = metric_constant(L.grid.h) * L.t_scale ** 2   # 与 Lowered.energy 同一度量（任务 7）
     # J_u·u_x = (−c F)ᵀ(−K⁻¹ F_x) = +c λᵀ F_x（第一版写成负号，探针差值正好两倍，2026-12-05）
     corr = jax.grad(lambda xx: c * jnp.sum(lam * L.residual(v, fields_fn(xx))))(x)
     return {"status": linear_status(conv, it, rr, cfg.max_iter), "iterations": it, "relative_residual": rr,
             "rhs_norm": jnp.linalg.norm(rhs), "lambda_norm": jnp.linalg.norm(lam), "grad_correction": corr,
             "forward_status": res.status}
 
+
+
+def observable_adjoint_report(L: Lowered, fields_fn, obs_fn, x, cfg: SolveConfig):
+    """L(x) = obs(u*(x), x) 的伴随梯度与伴随求解状态（总稿 §7.3；2026-12-16 第一阶段任务 4）。
+
+    u* = g + v*，F(v*; f(x)) = 0（``Lowered.residual``，内点）。K λ = (∂obs/∂u)ᵀ（内点），
+    dL/dx = ∂obs/∂x + (∂obs/∂u)|壳层 · ∂g/∂x − λᵀ ∂F/∂f · ∂f/∂x。用与前向同一算符、同一预条件、同一 tol 显式解伴随，
+    返回状态码（``custom_linear_solve`` 的转置里解时状态出不来）。fields_fn(x) -> PBProblem；obs_fn(u, x) -> 标量。
+    """
+    from ..engine.result import linear_status
+    f = fields_fn(x)
+    res = L.solve(f, cfg)
+    mask = L.mask
+    u = jax.lax.stop_gradient(res.u)
+    v = jnp.where(mask, u, 0.0)
+    val, (g_u, g_x) = jax.value_and_grad(obs_fn, argnums=(0, 1))(u, x)
+    rhs = L.project_rhs(g_u * mask)          # 奇异时 ∂obs/∂u 投影到值域，零模对梯度无贡献（审查 I4）
+    op = L.linearize(v, f)
+    pre = L.make_preconditioner(op, cfg)
+    lam, it, rr, conv = pcg_solve(op.apply_full, rhs, jnp.zeros_like(rhs), op.diagonal(), mask, precond=pre,
+                                  tol=cfg.tol, max_iter=cfg.max_iter)
+    lam = jax.lax.stop_gradient(lam)
+    g_shell = jax.grad(lambda xx: jnp.sum(jnp.where(mask, 0.0, g_u * fields_fn(xx).u_bc)))(x)
+    corr = jax.grad(lambda xx: jnp.sum(lam * L.residual(v, fields_fn(xx))))(x)
+    return {"value": val, "grad": g_x + g_shell - corr,
+            "status": linear_status(conv, it, rr, cfg.max_iter), "iterations": it, "relative_residual": rr,
+            "forward_status": res.status}
